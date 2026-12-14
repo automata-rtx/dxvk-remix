@@ -1,440 +1,276 @@
-# Dusklight atmosphere: sky, sky light and fog
+# Dusklight sky, light and fog
 
-One participating medium, derived once per frame from Twilight Princess's own
-environment state, driving **the visible sky, the sky's contribution to global
-illumination, and the fog** — so the three cannot disagree.
+Use this guide to reconstruct the environment feed from the
+[pinned sources](DusklightRebase.md#reconstruction-baseline). The DLL can
+derive a dome and fog from game values. The producer that once supplied
+`rtx.dusklight.env.*` is missing. The old name `dusk::remix::captureEnv`
+is a search clue for recovered material. No current hook or timing guarantee
+follows from it.
 
-This is the *design*: the shape of the system, and where each thing lives. Every
-derivation, tuning rule and option meaning is stated at length in the code, and
-the code is better than a paraphrase of it — `rtx_dusklight_atmosphere.{h,cpp}`
-(the host, and every option's help text), `volume_lighting.slangh` (the
-extinction field), `composite.comp.slang` + `dusklight_composite_args.h` (the far
-half), `dusklight_atmosphere_common.slangh` (the physical sky). **Follow the
-pointer; do not copy it back here.**
+Game paths below apply to both Dusklight and TP unless marked PC.
+Runtime filenames refer to `src/dxvk/rtx_render/` and shader paths to
+`src/dxvk/shaders/rtx/`. Section numbers used by the code and logs are
+retained. [Overlay and protocol](DusklightOverlay.md) covers delivery.
 
-Companion docs: `DusklightOverlay.md` (option wire and overlay),
-`DusklightRebase.md` (the upstream files this fork touches),
-`dusklight-ao/docs/kankyo-fog.md` (what the game computes),
-`dusklight-ao/docs/remix-open-issues.md` — **the single ledger of what is broken
-and unverified; status claims live there, not here** — and
-`dusklight-ao/docs/japanese-naming-remix.md` for the romanized Japanese quoted
-below: `kankyo` (環境) environment, `kumo` (雲) cloud, `moya` (靄) mist, `kytag`
-a *kankyo tag* actor, `vrbox` the skybox dome.
+## 1. Sample the resolved environment
 
----
+In `src/d/d_kankyo.cpp`, `dScnKy_env_light_c::drawKankyo` calls
+`setSunpos`, `SetBaseLight`, `setLight`, then `dKy_setLight_nowroom`.
+Trace these outputs before choosing a snapshot point. Visibility is also
+updated during sky drawing (§2). Log the game frame at each write and
+compare with the DLL frame that first resolves it (§3).
 
-## 0. The one-sentence design
+**Fog and sky share blend weights.** In both Dusklight v2.0.3 and the pinned
+TP source, `stage_palette_info_class` holds `fog_col`, `fog_start_z`,
+`fog_end_z` and a `vrboxcol_id` that indexes a separate table of sky colours
+(`stage_vrboxcol_info_class`). See `include/d/d_stage.h` in both trees.
 
-> Derive the environment once, from the game's own palette, and let the visible
-> sky, the light that sky casts, and the colour distant geometry fades towards
-> all read that one derivation — so none of them can describe a different day.
+In `src/d/d_kankyo.cpp`, `dScnKy_env_light_c::setLight()` uses
+`dKy_calc_color_set` for fog colour, `float_kankyo_color_ratio_set` for fog
+distances and `kankyo_color_ratio_set` for the sky colour channels. They share
+`color_ratio` and `g_env_light.pat_ratio` but apply separate adjustments.
+Read the resulting fog and sky values separately when rebuilding the bridge.
 
----
-
-## 1. Why this is one system and not three
-
-**The game already treats them as one.** `fog_col`, `fog_start_z`, `fog_end_z`
-and every `vrbox_*` colour live in the **same** palette entry
-(`dusklight-ao/include/d/d_kankyo.h`), selected by the same time-of-day and
-colpat indices and blended by the same `dKy_calc_color_set` call at the same
-instant. Physics agrees: aerial perspective and sky colour are one scattering
-integral over different path lengths.
-
-**But the two media meet at colour, not at density** — the physical medium is
-essentially transparent at this game's scale, so it is a source of *radiance*,
-not of fog, and the fog stays the game's (figures at
-`dusklight_atmosphere_common.slangh:34-37`; it is also why Hillaire's
-aerial-perspective LUT is unnecessary here). **Any future "just make it physical"
-instinct about the fog has to read that comment first** — this section originally
-demanded shared coefficients, which would have deleted the fog.
-
----
-
-## 3. Architecture
-
-```
-LAYER 1  game    dusk::remix::captureEnv(), one snapshot per frame: sky / fog /
-                 sun / colpat crossfade / moya / daytime, pushed through the
-                 rtx.dusklight.env.* NoSave options
-LAYER 2  fork    ONE derivation per frame: physicalWeight, medium, LUTs, VolumeArgs
-LAYER 3          dome light (sky GI) | visible sky | volumetrics -> far ramp
-```
-
-**Layer 1 reads the game's *outputs*, not its inputs**, and that is load-bearing.
-`fog_col` / `mFogNear` / `mFogFar` arrive after the four-way palette blend, the
-`addcol_fog` offset, the `now_fogcol_ratio` lightning scale
-(`d_kankyo_rain.cpp:362`) and any `dKy_fog_startendz_set` override — reading
-outputs inherits all four for free and keeps them right when the game changes.
-There are **four** such modifiers, not five or six: the `*Gather` fields are a
-staging area copied into the one real blend each frame
-(`d_kankyo.cpp:4788-4828`), not a second blend, and `fog_avoid_tag` modifies no
-fog at all (§8.2). Both miscounts cost work.
-
-**Layer 2 owns all derivation**; nothing downstream computes atmosphere
-parameters. That is what makes "sky and fog cannot disagree" structural rather
-than a tuning task.
-
----
-
-## 4. The single blend weight
-
-`physicalWeight = elevationTerm × outdoorTerm × styleTerm` decides how
-stylised-versus-physical the whole system is, and drives sky appearance, sky
-light *and* fog colour together — splitting it would give a physical blue sky
-over amber stylised haze. Intermediate values blend the **radiance function**,
-not output pixels, so GI, visible sky and aerial perspective stay mutually
-consistent at every setting. Terms and their sources:
-`rtx_dusklight_atmosphere.cpp:1004-1066`.
-
-### 4.1 `styleTerm` follows the game's fade
-
-The game never holds one colour pattern — it holds a crossfade (`wether_pat0`,
-`wether_pat1`, `pat_ratio`), and *every* colour this weight is blended against is
-that lerp. Pushing `wether_pat1` alone made `styleTerm` **step on the first frame
-of a weather transition and stay stepped** while everything beside it moved
-continuously. `kytag01`, the Lost Woods mist tag, makes it structural: it takes
-the ratio over and ramps it across ~50 frames
-(`d_a_kytag01.cpp:129-148`), and **that ramp is the mist's strength**.
-`colpatPrev`/`colpatBlend` (protocol 13) made the term a lerp, default-safe by
-algebra rather than assertion (`rtx_dusklight_atmosphere.cpp:1043-1056`).
-
-**Regression signature:** the handover becomes gradual where it used to snap. If
-it becomes *erratic* during a weather change, `colpatBlend` is read at the wrong
-point in the frame — both panels print `prev -> curr @ ratio`, and a healthy
-transition sweeps 0 → 1 once and stops.
-
----
-
-## 5. Fog: mapping TP's linear ramp onto a medium
-
-### 5.1 The mapping
-
-TP's fog is `f(z) = saturate((z − start)/(end − start))`. The medium's extinction
-is matched to it at **one anchor distance** — scale-free, no magic endpoints:
-
-```
-z_anchor = max((start + end)/2, zHalfMin)      the ramp's midpoint, floored
-σ        = -ln(1 - f(z_anchor)) / z_anchor     matched to the game's actual opacity there
-```
-
-**The derivation is `rtx_dusklight_atmosphere.cpp:371-412`** — the `ln(2)/anchor`
-expression this replaced on 2026-08-17 and why it was wrong, the
-`d_a_kytag01.cpp:94` mist-tag citation that exposed it, the `zHalfMin = 100`
-clamp, the 0.955 figure, and the `f ≤ 0.999` cap with the case where it binds.
-The consequence worth stating here: where the clamp binds — **every scripted fog
-bank in the game** — the medium is now **4.46× denser**. Where it is idle,
-nothing moved. **The only ramps ever measured are §14.11**, and the 33500 quoted
-in two places as an `end` is a midpoint out of that table.
-
-`zHalfMin` is a floor on the **anchor distance**, not on a half-density distance,
-and neither it nor `densityScale` is inert in `fogRampMode` 2 — the panel said
-otherwise until 2026-08-18. This module replaces `rtx.volumetrics.enableFogRemap`
-entirely for us (§6.1); the `enable` help lists everything else in
-`rtx.volumetrics.*` it takes over, which is worth reading before concluding a
-knob does nothing.
-
-### 5.2 The split — by job, not by distance
-
-`fogRampMode`: **0** Handover (the A/B baseline), **1 Top up** (the default),
-**2** Exact ramp. **All three are described in full, including why mode 0 had to
-go and mode 2's uniqueness argument, in the option's own help at
-`rtx_dusklight_atmosphere.h:539-590`.** What belongs here is the principle and
-two lessons.
-
-**The principle: mode 1 splits by *job*, not by distance — the ramp owns the
-fog's appearance at every distance, the medium owns the light.** The residual
-`t = (f − m)/(1 − m)` is an identity, not an approximation
-(`composite.comp.slang:763-780`), and the total is `S·(1 − f) + A·f + I_lit·(1 − t)`
-— the original's fog formula plus real in-scatter from real lights. That last
-term is the shafts, the only thing volumetrics add that a ramp cannot do. **What
-it buys is that density stops being a fidelity knob**, so σ is free to be set for
-shaft quality alone and held *under* the game's curve. A split by *distance*
-cannot do that, because a homogeneous medium cannot be clear where the game is
-clear.
-
-> **That identity has one `A` in it. The implementation had two, for four days** —
-> the medium's isotropic in-scatter used the dome's sphere mean while the far ramp
-> sampled the same dome *directionally*. Both sides said "the dome" and meant
-> different integrals of it, and this document called it a feature: *"the two
-> agree on average."* **An identity does not hold on average; its terms have to be
-> checked for being the same *value*, not the same *name*.** Mechanism and the
-> switch back: `dusklight_composite_args.h:72-78`.
-
-Two more lessons from the same work, both about how a change is judged rather
-than about fog. Mode 2's regression signature was written down for a day without
-the two places the residual is *expected* to vary, one of which is the default
-outdoor configuration — **a regression signature that fires on a healthy build is
-worse than none.** And its three host floors
-(`rtx_dusklight_atmosphere.cpp:146-165`, `:650-661`) exist because **a mode that
-switches itself off in response to a legal setting, while every readout goes on
-describing the mode, is worse than one that fails loudly.**
-
-### 5.3 The fog's colour
-
-The medium's colour never came from lighting — it comes from
-`multiScatteringEstimate`, a constant added at every raymarch step, and it has to
-exist because **the RTXDI light list has no dome light in it**, so fog in shadow
-receives nothing at all from the sky. That fact, the albedo division that makes
-the near and far halves agree, and the 4.4× mismatch it removed are all in the
-`multiScatteringScale` help (`rtx_dusklight_atmosphere.h:446-466`) and at
-`rtx_dusklight_atmosphere.cpp:544-547`, `:1153-1165`.
-
-The constant follows the sky: `dusklight_sky_stats.comp.slang` reduces the
-generated dome to its solid-angle-weighted mean radiance, read a few frames stale
-off a non-stalling ring. A **sphere** average is the right quantity rather than a
-compromise — the term is an isotropic in-scatter estimate, so what it wants is
-the froxel's irradiance from the environment.
-
-**The dome supplies the fog's *hue*, not its *level*.** `skyIntensity` is a
-*lighting* calibration; handing that radiance to the fog made it ~6× brighter
-than the authored colour and washed out sealed interiors. `skyAmbientMode`
-(default Hue only) and `fogColorDirectional` (default false, **and what turning
-it off costs**) are stated in full in their option help.
-
-### 5.4 The fog's level — treating a display colour as one
-
-**`fog_col` is not a radiance** — the game blended it over a finished, already
-exposed image, so it means "what the screen should show there", and using it raw
-in a linear frame is the last of the reasons dark scenes read grey. The fix is to
-say the exposure out loud: `fogRadiance = paletteRead · fogRadianceScale /
-exposure`. Why that cannot run away, why only the palette-derived part is
-corrected, and what each `exposureFogMode` setting is for are in its own help at
-`rtx_dusklight_atmosphere.h:482-499`.
-
-**One derivation now feeds both fog paths**, and the consequence outlives the
-defect: `applyFogOverride` writes the resolved radiance into `FogState::color`
-(**not clamped to 1** — it is a radiance in a pre-tonemap frame) and the
-composite skips `rtx.fogColorScale` for it. **So `rtx.fogColorScale` no longer
-affects Dusklight's fog in the ordinary case; `fogRadianceScale` is the level
-knob for both paths, and any document or `rtx.conf` telling you to calibrate the
-former is stale.** The gate is `fogColorOverridden()`, not `active()`, because
-the override declines to write when a translucent material already replaced the
-fog — **"is the feature on" and "did the feature take this value over" are
-different questions, and a consumer downstream of an early return has to ask the
-second.**
-
-`fogColorSpace`'s default is Raw, which is deliberately **not** the correct
-answer; the honest reason, the 2.3× size of the difference and the recalibration
-route are in its own help at `rtx_dusklight_atmosphere.h:414-428`.
-
-### 5.5 Forward scattering
-
-`fogAnisotropy` overrides upstream's isotropic `rtx.volumetrics.anisotropy`
-whenever the Dusklight medium is driving, and **defaults to 0**: raised to 0.6 on
-2026-08-13 and reverted the same day, because the froxel grid stores in-scatter
-as a first-order spherical harmonic that cannot represent a sharp forward lobe.
-That cause is **unconfirmed** — one of two candidates for a reported blocky look,
-and the one this fork changed. Full account, and the warning not to confuse it
-with `mieAnisotropy` (which never reaches the froxel grid), at
-`rtx_dusklight_atmosphere.h:522-538`.
-
----
-
-## 6. Live configuration
-
-**6.1 Push state, derive in Remix — never push renderer options.** The bridge
-pushes *game state* (`rtx.dusklight.env.fog*`, all `NoSave`) and this module
-writes derived values straight into `VolumeArgs`. It must **not** write
-`rtx.volumetrics.*` option values per frame: those are saved options, so a
-settings save would bake one moment's weather into `rtx.conf` — already hit once
-here; it would fight manual tuning; and it churns dirty tracking every frame.
-`rtx.volumetrics.*` keeps its meaning as an artist override *on top of* the
-derived values, never as the transport for them.
-
-**6.2 `froxelMaxDistance` must follow the fog — carefully.** Driving it from the
-game's fog range puts the grid's 64 slices where the fog actually is, and costs
-**nothing**: `m_froxelVolumeExtent` comes from resolution and slice count only
-(`rtx_global_volumetrics.cpp:797-802`). **But upstream assumed it never changes** —
-it reconstructed the previous frame's froxel mapping with the *current* frame's
-value, which smears temporal history. Both mitigations are **implemented**:
-`previousFroxelMaxDistance` is carried explicitly (`rtx_global_volumetrics.cpp:617-619`,
-`:710`; `volume_args.h`, `froxel.slangh` — a genuine upstream fix rather than a
-workaround), and `froxelSmoothingRate` eases the value anyway, which is faithful
-as well as safe because the game eases its own fog transitions with `cLib_addCalc`.
-`froxelDepthSlices` drives allocation and stays fixed.
-
----
-
-## 7. Computed once, used many
-
-| Quantity | Computed | Note |
+| Game output or source | Proposed `env.*` fields | Conversion and limits |
 | :-- | :-- | :-- |
-| Palette blend | **game**, once per frame | inherits the addcol, ratio and override layers for free (§3) |
-| Transmittance and multi-scattering LUTs | on medium change only | functions of the medium alone, **not** of sun direction |
-| Sky-view LUT (lat-long) | per frame | there is no separate table: the dome image *is* it, and dome light, visible sky and the far fog's colour all funnel through `sampleDomeLightTexture` |
-| Medium extinction/scattering | per frame, once | **not** shared with the sky (§1) |
-| Aerial perspective | — | **not computed, and not approximated by default** — the directional dome sample is behind `fogColorDirectional`, off, because it broke §5.2's identity |
+| `fog_col`, `mFogNear`, `mFogFar` | `fogColor`, `fogStartZ`, `fogEndZ` | Normalised RGB and world-space distances. Preserve negative starts. Establish `fogActive` independently of colour. |
+| `vrbox_sky_col`, `vrbox_kasumi_inner_col`, `vrbox_kasumi_outer_col` | `skyColor`, `kasumiInner`, `kasumiOuter` | Normalised RGB. The sky pass converts to linear. Verify signed GX colours against the final material before clamping. |
+| `vrbox_kumo_{top,bottom,shadow}_col` | `kumoTop`, `kumoBottom`, `kumoShadow` | RGB declarations exist. No corresponding colour reads found in the runtime. |
+| `wether_pat0`, `wether_pat1`, `pat_ratio` | `colpatPrev`, `colpat`, `colpatBlend` | Previous and current pattern and blend fraction. Check actor overrides, especially §8.6. |
+| `mMoyaMode`, `mMoyaCount` | `moyaMode`, `moyaCount` | Readouts in `dxvk_imgui.cpp`. No density calculation reads these fields. |
+| `daytime`, `setSunpos()`, sky actors | `daytime`, `sunAzimuth`, `sunElevation`, `sunIsDay`, `sunActive`, `sunFade`, `skyHidden` | Clock and angles in degrees. The header defines azimuth 0 at +Z and 90 at +X. Verify axis conversion, visibility and fade against a frozen clock and moving camera. |
 
----
+### Fog modifiers
 
-## 8. Clashes, and how each is resolved
+- `dKy_fog_startendz_set` supplies **weighted target distances**. Read
+  the result after blending. `checkNowWolfPowerUp()` can black out the
+  fog and call `dKy_WolfPowerup_FogNearFar` afterwards.
+- The `*Gather` fields conditionally stage pattern and blend values.
+  There is no second colour interpolation just because a gather field is set.
+- `now_fogcol_ratio` is smoothed with `cLib_addCalc`. In
+  `d_kankyo_rain.cpp`, sun visibility affects `dKy_set_fogcol_ratio`
+  and flash code uses `dKy_addcol_fog_set`. The DLL's `fogColor` help
+  text conflates these mechanisms.
+- In `src/d/actor/d_a_kytag01.cpp` the Sacred Grove / Lost Woods mist
+  target is [−2000, 200]. Distance, strength and camera angle determine
+  its weight. Strength can rise, fall or be forced to one. It stages a
+  0→1 colour transition and sets moya mode 3 with count proportional to
+  strength. Do not expect a fixed duration or the full target everywhere.
+  `d_a_tag_waterfall.cpp` has a separate fog adjustment behind
+  `enable_fog_adjust`, initially false.
 
-- **8.1 Moya particles.** `mMoyaMode`/`mMoyaCount` would double-count against a
-  dense medium — except `dKankyo_cloud_Packet::draw` returns early on D3D9
-  (`d_kankyo_wether.cpp:119-126`), so they were never drawn here. Still pushed,
-  as a signal of how much haze an area wants folded into the medium.
-- **8.2 The fog-avoid tag (kytag08) — no clash, and no work is owed.** Recorded
-  only so it is not rediscovered and re-planned: `fog_avoid_tag`'s single read
-  aims a projected texture matrix at the `MA11` ground material
-  (`d_kankyo.cpp:7594`, `:11608-11637`) and writes **no fog state anywhere**.
-- **8.3 Per-object fog.** Remix keeps the first non-`NONE` fog state of a frame,
-  so which of the game's per-object states won was a lottery decided by
-  submission order. The bridge's global env fog is now authoritative — strictly
-  better, but it flattens genuine per-object variation (C7).
-- **8.4 Auto-exposure vs dense fog.** A scripted whiteout would be flattened to
-  grey. Calibration (clamp adaptation while derived density is high), not
-  architecture. Not built.
-- **8.5 Sky brightness and the LDR probe.** The auto-detected probe is clamped to
-  1.0 because it inherits the game's 8-bit render target format
-  (`rtx_sky.h:152-158`); the dome light replaces it. Two design rules follow:
-  **never bake the sun disc into the dome texture** — keep it analytic and
-  NEE-sampled — and keep the *lighting* sky-view variant smoother than the
-  visible one.
-- **8.6 Twilight Realm, and the colpat 9 bypass — unverified.** `physicalWeight`
-  is driven to 0 there — bypass, not tune — and the amber fog stays amber for
-  free because one weight drives both. **The number it cuts on is the problem**:
-  9 was read off `dKy_sense_pat_get` (`d_kankyo.cpp:266-270`), the **wolf-sense
-  vision pattern**, a different index space. Whether any stage runs *colpat* 9 is
-  **UNKNOWN and not knowable from source**, so it was instrumented rather than
-  argued about (`rtx_dusklight_atmosphere.cpp:939-988`, which says what each
-  outcome decides and why `freezeTime` must be off to read the log).
+## 2. Sky actors and haze
 
----
+- `src/d/actor/d_a_vrbox.cpp` calls `daVrbox_color_set` during drawing.
+  The zero test sums outer haze, sky and cloud-top RGB. It sets
+  `hide_vrbox` and can skip the draw. This flag alone cannot identify an
+  interior. The `vrbox_sora.bmd` materials receive sky and inner haze.
+- `d_a_vrbox2.cpp` uses bottom and shadow RGB with **cloud-top alpha**,
+  outer haze RGBA and a conditional sun model. Both trees call
+  `dKy_GxFog_set`. Dusklight guards the subsequent material fog loops
+  with `#if !TARGET_PC`. Recheck the PC path before copying TP behaviour.
+- `d_kankyo_debug.cpp` labels outer haze `kasumiF` and inner `kasumiB`.
+  That naming provides no azimuth or blend equation. The original actors
+  use alpha, including inner haze alpha. The protocol 18 RGB fields omit it.
 
-## 9. Live compromises
+**Known incomplete path.** `rtx_dusklight_atmosphere.cpp` populates
+`kasumiBlendMode` and `kasumiFrontWeight`. The shared argument header
+declares both. `kasumiFrontWeightIsFromGame()` returns false. More importantly,
+`pass/dusklight/dusklight_sky.comp.slang` reads neither field and still
+uses `lerp(cb.kasumiOuter, cb.kasumiInner, sunProximity)`. Restoring only
+the alpha feed would leave both controls ineffective. A render test should
+vary the two colours independently and compare opposite azimuths.
 
-Verification status is in `dusklight-ao/docs/remix-open-issues.md`.
+## 3. Independent activation and frame timing
 
-| # | Compromise | First knob |
-| :-- | :-- | :-- |
-| C0 | **The calibration pass never exercised `zHalfMin` or `froxelRangeScale`** — it did not visit the scripted-fog regime, and "not reported as wrong" is not a measurement. Both have since moved underneath that sentence, so the measurement is still owed **and is now of different quantities** | — |
-| C7 | **Per-object fog flattened to one global** (§8.3) | restorable per-instance, at the cost of a per-instance field |
-| C9 | **`zHalfMin` is a magic number** (§5.1), still 100, unmeasured. What changed is the consequence of it binding: a whiteout now closes in *harder* than vanilla, the opposite signature to the one this row used to predict | raise it to thin the densest fog; in `fogRampMode` 2 the view ray does not use it at all |
+See `DxvkDusklightAtmosphere` in `rtx_dusklight_atmosphere.{h,cpp}`.
+The environment feed, atmosphere, sky and physical-sky switches all default
+off. The main conditions are independent of the protocol warning strip.
 
-**Four more are deliberate stylisation rather than debt**, and none is a bug to
-chase: TP's authored dusk is more saturated than physical twilight, its clouds
-(`kumo_*`) are painted bands with no physical analogue, clear-sky scattering
-cannot do "rain grey", and its night is fully stylised because physics gives
-near-black without a sun. `styleTerm` and `elevationTerm` already drop
-`physicalWeight` in the last three; the first is tuned on the *medium's* tint,
-never on output pixels.
+| Method | Conditions |
+| :-- | :-- |
+| `active()` | Atmosphere and feed enabled, `env.fogActive`, valid derived fog. The distances must be finite with end greater than start and end positive. |
+| `outdoor()` | Atmosphere and feed enabled and `!env.skyHidden`. This is a rendering heuristic. |
+| `skyActive()` | Outdoor condition plus `skyEnable`. Fog can operate without a sky and vice versa. |
 
-Expected fidelity: midday ~90%, morning/afternoon ~80%, dawn/dusk ~60–70%,
-night ~100%, storms ~90%, Twilight Realm 100% bypassed. **Interiors** have no sky
-and fog from the palette, and **effect lights own the rest** — the only
-NEE-sampled source there, since the sun is gated off indoors and Remix has no
-dome light type.
+`resolveIfStale` computes the derived values lazily once per device frame
+when requested. A write after first use can miss that frame. Publish
+coherent state before the first consumer and reset stale values on a
+transition. Avoid per-frame writes to saved `rtx.volumetrics.*` settings.
 
----
+## 4. Physical sky weight
 
-## 12. Status
+`resolvePhysicalWeight` returns zero for a disabled physical model,
+atmosphere or feed, a hidden sky, current pattern 9, or night. Otherwise
+it multiplies the clamped `physicalMaxWeight`, an elevation term and a
+weather term. Elevation uses smoothstep between the configured limits or
+a threshold when the upper limit is no higher than the lower one.
 
-**Verification claims live in `dusklight-ao/docs/remix-open-issues.md`.** Two are
-recorded here because they are the fog's own:
+The weather term interpolates previous and current weights using clamped
+`colpatBlend` (default 1). Pattern zero has weight 1. All other patterns
+use clamped `physicalWeatherWeight`. The pattern 9 guard precedes this
+interpolation. Fog has a separate `skyAmbientWeight` and can pick up this
+sky indirectly through a dome reduction.
 
-- **Tested in game 2026-08-18, shipping defaults, improvements reported:** the
-  §5.1 anchor correction, the one-colour fix (§5.2/§5.3) and the shared
-  derivation for both fog paths (§5.4). The 2026-08-13 rework — top-up ramp,
-  density cap, dome-derived ambient, exposure-relative level, panel persistence —
-  was **exercised as part of that default fog path**. That is inference, not a
-  test of those rows: nothing isolated them.
-- **`fogRampMode` 2 was NOT covered and stays UNTESTED IN GAME.** The session ran
-  the defaults; mode 2 is not one. This fork cannot be compiled in a Linux
-  container, so CI is its first real compile.
+## 5. Fog
 
-The ambient grade is built, CI-green and deliberately unrun.
-`disableFrustumCulling` **is** tested: it works and visibly helps light leakage.
+### 5.1 Ramp and density
 
----
+Aurora's `lib/dolphin/gx/GXPixel.cpp::GXSetFog` and `lib/gx/shader.cpp`
+derive fog from fragment depth with optional range correction and mix RGB
+while retaining alpha. In `pass/composite/composite.comp.slang`, Remix uses
+`length(viewPosition)`. A common linear ramp does not imply equal depth at
+the screen edges. Compare the centre and corners with the same geometry.
 
-## 14. Facts that were expensive to learn
+For valid distances, `resolve` and `sigmaMatchingRampAt` start with
 
-**14.1 Remix's lighting model.** **No dome light type exists** —
-`shaders/rtx/concept/light/light_types.h:25-33` lists sphere, rect, disk,
-cylinder, distant, `lightTypeCount = 5` — so a sky is never NEE-sampled and the
-froxel grid is never lit by it (`rtx_dusklight_atmosphere.cpp:545`). Distant-light
-irradiance is **independent of angular diameter**, so widening `celestialAngle`
-softens shadows and changes nothing about brightness. Remix's `direction` is the
-direction light *travels*; its world unit is 1 cm, close enough to TP's to use
-directly.
+```
+a = max((start + end)/2, zHalfMin, 0.001)
+p = clamp((a - start)/(end - start), 0, 0.999)
+sigmaMatched = -ln(1 - p) / a * max(densityScale, 0)
+```
 
-**13.1 The moon is painted into the dome.** `skyMoonEnable`, default on,
-untested. `hideSkyBillboards` is the confirmed fix for wandering night shadows
-and takes the visible moon with it; a painted disc is correctly placed, moves
-with the sky rather than the camera, and cannot cast a shadow because it is not
-geometry. **Only the moon** — the sun stays analytic and NEE-sampled, and baking
-something that bright into an image reached only by ray miss would double-count
-it.
+At the full mist target with the default floor 100, p is about 0.955.
+The 4.46× ratio to the older half-opacity estimate applies to this
+example. Measure the effective endpoints before predicting density.
 
-**14.8 The sky is fogged by two paths, and only one of them knows it.** `applyFog`
-exempting `primaryMiss` is *not* "the sky is not fogged": `applySkyContribution`
-multiplies the dome by `volumeAttenuation` over the whole grid with the
-in-scatter already in `radianceOutput`. **A guard in one path is not a guarantee
-across the system** — and because our σ is an artistic quantity rather than air,
-any Remix code attenuating something by full grid depth behaves very differently
-for us than for stock. Re-ask it anywhere `volumeAttenuation` reaches a distant
-or infinite source. (Resolved by `skyFogMode` = Exempt, tested good 2026-08-13;
-the lesson outlives the defect.)
+### 5.2 Volume and composite
 
-**14.9 "No texture, therefore untaggable" was wrong — there are three routes.**
-`rtx.skyBoxTextures` hashes a texture (`rtx_types.cpp:409`), `rtx.skyBoxGeometries`
-hashes **geometry** (`:416`), and `REMIXAPI_INSTANCE_CATEGORY_BIT_SKY` is
-declared outright on API-submitted geometry (`rtx_remix_api.cpp:647`). Only the
-first needs a texture, so the untextured vrbox **can** be tagged today with a
-config line and no code. Check any future "we can't tag that, it has no texture"
-against all three.
+| `fogRampMode` | Implementation |
+| :-- | :-- |
+| 0, handover | The medium covers the near range. The composite adds a distance-based remainder beyond the grid handover. |
+| 1, top up (default) | Homogeneous extinction with an optional density limit. The composite adds residual opacity. |
+| 2, exact ramp | The local `algorithm/volume_lighting.slangh` supplies a distance-dependent view field. Light visibility still uses sigma. The host floors the remaining distance and sigma, and requests range scale at least one within the grid limits. The composite still tops up. |
 
-**14.10 The sky-probe route is not ruled out.** Both stated advantages of the
-dome light over it were false — the probe feeds GI exactly as the dome does
-(`integrator_indirect.slangh` is a plain if/else) and its 8-bit clamp is
-*inherited*, not intrinsic (`rtx.skyForceHDR` overrides it). What honestly
-remains for the dome light is that it is tested, non-occluding by construction,
-and a texture we already generate. **None of that says the sky-categorised route
-would look worse.**
+For modes 1 and 2, `dusklightTopUpResidual` computes
 
-**14.7 `kytag01` is the Lost Woods / Sacred Grove mist tag** (`d_a_kytag01.cpp:1-4`,
-`:202`), **not Lake Hylia**, and its fog is `start < end` with a *negative*
-start. A recon pass got both wrong; the mechanism error was caught by the code
-not working, while the place name survived two more weeks across twelve passages
-in two repos, because a wrong place name is invisible until someone is sent there.
+```
+f = saturate((viewDistance - start)/(end - start))
+m = 1 - saturate(mean(volumeAttenuation.rgb))
+t = saturate((f - m)/max(1 - m, 0.0001))
+```
 
-**14.11 The only measured fog ramps — and where 33500 came from.** Read from one
-run on **2026-08-06** (Hyrule Field → Lake Hylia → South Faron). These are the
-**only** recorded measurements of the game's ramp this project has; every other
-figure in this document is a worked example.
+The scalar identity `(1-m)(1-t) = 1-f` requires the denominator floor to
+be inactive and m ≤ f. A zero residual cannot undo excessive medium opacity.
+Colour agreement also requires matching ambient terms. Negative starts give
+the ideal mode-2 field a nonzero residual even at the camera. Grid limits,
+the ramp floor, sampling and lit in-scatter affect the actual image.
 
-| Area | ramp `[start, end]` | froxel grid covers, at the 120 m default |
-| :-- | :-- | :-- |
-| Hyrule Field | `[0, 60000]` | 20% |
-| (long-range) | `[500, 120000]` | 10% |
-| (negative start) | `[-10000, 110000]` | 18% |
-| Lake Hylia | `[-3000, 70000]` | 21% |
+### 5.3 Ambient colour
 
-**No measured `fogEndZ` is anywhere near 33500.** 33500 is the *midpoint* of Lake
-Hylia's `[-3000, 70000]` — an anchor distance in §5.1's sense — and that is what
-it was introduced as, in `2829d46`. `d5a4524` restated it as "the open world's
-`fogEndZ` has been measured around 33500" while keeping the midpoint sentence
-beside it, and the documentation cut `6a44c7b` then deleted the midpoint sentence
-and left the restatement. That is what survives, in exactly two places in this
-fork: the `fogRampMode` help in `rtx_dusklight_atmosphere.h` — **which is an
-`RTX_OPTION` description, so it is on screen as a tooltip** — and the comment
-above the mode 2 panel text in `rtx_dusklight_atmosphere.cpp`.
+`resolve` sanitises the palette and optionally decodes sRGB
+(`fogColorSpace` 0, default 1 uses raw RGB). It applies nonnegative
+`fogRadianceScale` and exposure correction. With a valid reduction and
+active sky, `skyAmbientMode` chooses off, hue only (default), or full
+radiance. `skyAmbientWeight` controls the mix. The dome mean is read back
+asynchronously, so a value can describe an earlier frame. With
+`fogColorDirectional` off the composite uses the resolved ambient.
+Turning it on allows a directional dome sample in the far path.
 
-**A third quotation is in the other repo, and it is the one that can spoil the
-measurement below.** `dusklight-ao/docs/remix-test-playbook.md:137` primes the
-tester with "an open-world `fogEndZ` near 33,500 units" *before* they take the
-reading. It is spelt with a comma, which is why a grep for `33500` does not find
-it. That sentence wants neutralising before anyone is sent to Hyrule Field — not
-replacing with a new figure, because none is established.
+### 5.4 Exposure and replacement precedence
 
-**If the outdoor `fogEndZ` really is 60000–70000, that figure is roughly half the
-real one**, and the "grid covers about a third of the ramp" that both sites
-derive from it is wrong with it — the table above measures 10–21%.
+`resolveExposureCorrection` uses 1 when off, outdoors in mode 1 or with
+invalid exposure. Otherwise it uses inverse exposure clamped through
+[0.0001, 10000] before inversion. Mode 2 is the default.
 
-**Not settled here, and a documentation edit cannot settle it.** The two code
-sites are deliberately left alone: what decides this is one fresh log or
-screenshot of the Readouts tab's `Fog: on  N .. N units` line
-(`dxvk_imgui.cpp`), taken standing in Hyrule Field. If it reads ~60000, both
-sites want correcting; if it reads ~33500, the 2026-08-06 table is the thing that
-is stale. **Do not "fix" either number from this paragraph** — it records which
-of two things is unknown, not which one is wrong.
+`rtx_scene_manager.cpp` retains the first eligible non-NONE fog without
+a replacement. A translucent replacement can put the camera in a material
+medium. `applyFogOverride` skips its legacy write in that case. When it
+writes, the linear fog colour is nonnegative and can exceed 1.
+`rtx_composite.cpp` skips legacy `rtx.fogColorScale` only when
+`fogColorOverridden()` is true. Volume and composite arguments independently
+test `active()`. Test material replacement with both paths enabled.
+
+### 5.5 Volume history
+
+`rtx_global_volumetrics.cpp` bypasses the usual remap when Dusklight is
+active and calls `applyVolumeArgs`. `fogAnisotropy` defaults to zero.
+`mieAnisotropy` belongs to physical sky scattering. The grid range follows
+the end distance with smoothing, snap handling and metre bounds converted
+through `getMeterToWorldUnitScale()`. Check `previousFroxelMaxDistance`
+and `utility/froxel.slangh` across cuts. Grid allocation uses resolution
+and slice count. Verify the actual unit scale in the target configuration.
+
+## 8. Game interactions
+
+### 8.1 Mist and cloud packets
+
+In `d_kankyo_wether.cpp`, `dKankyo_cloud_Packet::draw` calls
+`drawCloudShadow` and `dKankyo_vrkumo_Packet::draw` calls `drawVrkumo`.
+The former responds to `mMoyaMode` in `d_kankyo_rain.cpp`. Neither tree
+has the former DX9 early return. Test mist, vrkumo, the skybox, sun/moon,
+lens flare and star draws independently before suppressing any of them.
+
+### 8.2 Fog avoidance
+
+The `fog_avoid_tag` branch under MA11 in `dKy_bg_MAxx_proc` adjusts
+a texture effect matrix. That branch does not change the fog ramp.
+
+### 8.3 Object-specific fog
+
+Compare the global and `tevstr_p` calls to `GXSetFog`. In the actor
+calculation, types 9 and 10 can bypass endpoint overrides when
+`field_0x1210 != 1`. One environment snapshot loses such variation.
+
+### 8.6 Pattern 9
+
+The current-pattern guard is real. Its interpretation as a Palace of
+Twilight detector is unverified. `dKy_sense_pat_get` selects a separate
+sense pattern. Both trees also contain real colour-pattern requests.
+`src/d/actor/d_a_obj_sekizoa.cpp` calls `dKy_custom_colset(0, 9, ...)`
+and later `(9, 10, ...)`. `d_a_e_rdb.cpp` uses 9 as an outgoing pattern.
+`dKy_custom_colset` stages the second argument as the current pattern when
+its guards allow it. Trace actor, stage, current and previous pattern, blend,
+visibility and daylight together. `logColpatOnce` alone cannot establish
+where a pattern applies or whether it was sampled during a transition.
+
+## 12. Verification status
+
+No integrated build was exercised in this audit. The old notes report
+improvements under default fog settings on 2026-08-18. They explicitly
+left mode 2 and the ambient grade untested in game. Retest all modes with
+a long outdoor ramp, an interior, the Sacred Grove transition, wolf senses
+and a camera cut. Compare the published values, resolved DLL settings and
+rendered result separately. For bloom see [the threshold and feed](ToneMappingExposureNotes.md#dusklight-bloom-inputs).
+
+## 13.1 Moon
+
+`prepareSceneData` scales the moon by clamped `sunFade` when
+`skyMoonEnable`, night and `sunActive` agree. The sky shader adds a disc
+using the supplied angles. Inspect game billboards and any separately
+submitted distant light for duplication. The pinned game supplies no such
+Remix light.
+
+## 14. Sky and capture checks
+
+**14.8 Sky fog.** `applyFog` skipping primary misses does not by itself
+protect the sky. Check `applySkyContribution`, volume attenuation and
+`skyFogMode` (default 1, exempt) together. The generated dome is separate
+from the five analytic light types in `concept/light/light_types.h`.
+
+**14.9 Classification.** `rtx_types.cpp` supports `rtx.skyBoxTextures`
+and `rtx.skyBoxGeometries`. API instances can carry
+`REMIXAPI_INSTANCE_CATEGORY_BIT_SKY` in `rtx_remix_api.cpp`. Geometry
+classification requires a usable stable hash. No current DX9 capture
+establishes a hash for a particular sky draw.
+
+**14.10 Probe and dome.** Check `rtx_sky.h` and `rtx.skyForceHDR` before
+assuming an 8-bit probe. The generated dome path warns when auto detection
+is also enabled. Test both sources separately. In `prepareSceneData`, the
+physical LUT rebuild depends on positive physical weight and changes in
+sky colour or palette influence.
+
+**14.11 Historical ranges.** The following values came from a single
+reported 2026-08-06 session. The original logs are unavailable here.
+
+| Reported scene | Start | End |
+| :-- | --: | --: |
+| Hyrule Field | 0 | 60000 |
+| Long range | 500 | 120000 |
+| Negative start | −10000 | 110000 |
+| Lake Hylia | −3000 | 70000 |
+
+33500 is the **midpoint** of the reported Lake Hylia interval. The
+`fogRampMode` tooltip and panel comment describe it as an endpoint.
+Record fresh start and end values in both areas before using any of these
+numbers for tuning.

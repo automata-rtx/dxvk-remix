@@ -1,156 +1,184 @@
-# Rebase surface: every upstream file this fork touches
+# Dusklight reconstruction and rebase guide
 
-Read this before starting a rebase onto upstream dxvk-remix, rather than
-discovering the list a conflict at a time. It covers **the whole fork**, not just
-the atmosphere.
+Start with [the overlay protocol](DusklightOverlay.md) for the game interface,
+[per-draw data](DusklightSideChannels.md) for Aurora and
+[sky and fog](DusklightAtmosphere.md) or [bloom](ToneMappingExposureNotes.md#dusklight-bloom-inputs)
+for environment effects. This is a source audit. Nothing here establishes
+build success, compatibility in a running game or visual fidelity.
 
-**What this list is worth:** each file below either names `dusklight` in the tree
-or was identified from the change that owns it. It was **not** produced by
-diffing an upstream tag, so read it as "where our changes are visible", not as
-proof nothing else moved — still read the conflict list. Line numbers are
-deliberately omitted; they rot.
+## Reconstruction baseline
 
----
+The paths under `dusklight-ao` and `aurora-ao` in these documents refer to
+the lost forks. Their game-side hooks, DX9 backend and test ledger are absent
+from the clean sources below. Treat earlier test reports as historical.
 
-## New files — zero upstream churn
-
-`rtx_dusklight_atmosphere.{h,cpp}`, `rtx_dusklight_grade.{h,cpp}`,
-`rtx_dusklight_emissive.h`, `rtx_dusklight_texrep.{h,cpp}`,
-`rtx_dusklight_water.h`, `rtx_dusklight_{env,game}.h`,
-`rtx_dusklight_drawmeta.h`, `src/d3d9/d3d9_rtx_matrep.h`, `rtx_agx.{h,cpp}`,
-`rtx_gt7.{h,cpp}`, `shaders/rtx/pass/{dusklight,tonemap}/*`,
-`shaders/rtx/pass/bloom/bloom_dusklight_*`, and
-`shaders/rtx/pass/tonemap/reference/` — kept verbatim; **fix the port, never the
-reference.**
-
-Shaders are auto-discovered by `compile_shaders.py`'s `os.walk`, so no build-file
-edit; `.cpp`/`.h` need a `meson.build` line (`src/d3d9/meson.build` for the d3d9
-half), which the two header-only files skip.
-
-**`shaders/rtx/algorithm/volume_lighting.slangh` is the one fork file that is
-neither new nor upstream's** — it shadows the RTXDI submodule's copy of the same
-relative path. Its own header, `volume_lighting.slangh:24-51`, states the
-mechanism, the `-I` ordering it depends on, the RTXDI pin, and exactly what a
-rebase must re-check. Read it there.
-
----
-
-## Upstream files touched
-
-Each row is one guarded hook unless it says otherwise.
-
-**Atmosphere — fog, sky, sky light**
-
-| File | Change | Guard |
+| Source | Revision | What to check |
 | :-- | :-- | :-- |
-| `rtx_scene_manager.cpp` | fog state selection + `prepareSceneData` | `DusklightAtmosphere::active()` |
-| `rtx_global_volumetrics.cpp` `getVolumeArgs` | early branch to the Dusklight derivation; `volumetricFogAnisotropy` from our medium | same |
-| `rtx_global_volumetrics.cpp` `getVolumeArgs` | one **unguarded** `fillVolumeRampArgs` — writing the "off" state is the point | none |
-| `rtx_composite.cpp` | fills `DusklightCompositeArgs`; **skips `rtx.fogColorScale` on the legacy depth fog** | args `active()`; skip **`fogColorOverridden()`**, the narrower question |
-| `composite.comp.slang` | `applyFog` range split (mode 0) / top-up residual (modes 1 **and 2**, same branch by design); the same top-up on the stochastic alpha blend; three helpers by `sampleDomeLightTexture` | `cb.dusklightArgs.enable` |
-| `volume_args.h`, `composite_args.h`, `froxel.slangh` | ramp fields, one args struct, `previousFroxelMaxDistance` | additive; zero is upstream behaviour |
+| [Runtime fork](https://github.com/automata-rtx/dxvk-remix/tree/b9a32e44cb2985ca6011369d16ae6db1a74b3408) | `b9a32e44` | DLL and shader sources on `Fixed-Function-dev` at audit time |
+| [Dusklight v2.0.3](https://github.com/TwilitRealm/dusklight/tree/40457c6adb381928e4b5fef6ed459ed291edd5e2) | `40457c6adb` | Game code including PC-specific changes |
+| [Aurora](https://github.com/encounter/aurora/tree/3227d76c60e1e782ca576610bce61c9e7744d8be) | `3227d76c60` | Dusklight's `extern/aurora` submodule, including GX and the graphics backend |
+| [Borealis](https://github.com/encounter/borealis/tree/4ac5e7052a8c49a122f8d57f626b5c75c5ca6968) | `4ac5e7052a` | Companion modules in `extern/borealis`. GX remains in Aurora. |
+| [TP decompilation](https://github.com/zeldaret/tp/tree/def29adbab12886082cd2d543d3cf71a7990894a) | `def29adbab` | Original behaviour before port-specific changes |
 
-**Effect lights** — almost all game-side (`dusklight-ao/docs/effect-lights.md`).
+Dusklight incorporates TP through Git merges. The TP commit above is the
+second parent of [merge 7ba789fdc5](https://github.com/TwilitRealm/dusklight/commit/7ba789fdc56403e70473a89a589f6b60aac64521).
+It has the same tree (`7fd0f67b97`) as the TP parent of the earlier merge
+`c6fd502d01`. Use the pinned TP source for comparison and check the actual
+port in Dusklight before adapting any hook.
 
-| File | Change | Guard |
+The runtime branches diverged. At `b9a32e44` (`Fixed-Function-dev`),
+`kRequiredProtocol` in `src/dxvk/imgui/dxvk_imgui.cpp` is 18. At `75f84e99`
+(`main`) it is 12. Check the relevant branch before reusing a field.
+
+## Reproducing the comparison
+
+Run these in the runtime checkout. At audit time the common ancestor
+with `origin/remix-auto-ver` was `a80811b3`. This fixed comparison point
+remains useful if the remote moves. The local `main` already has custom code.
+
+```powershell
+git merge-base b9a32e44 origin/remix-auto-ver
+git diff --name-status a80811b3 b9a32e44
+git diff a80811b3 b9a32e44 -- src/d3d9/d3d9_device.cpp
+git diff 75f84e99 b9a32e44 -- src/dxvk/rtx_render/rtx_dusklight_env.h
+git submodule status --recursive
+python scripts/check_dusklight_invariants.py
+```
+
+The diff is the file inventory. The sections below describe dependencies
+that can break even when a merge has no conflict. Renderer files are under
+`src/dxvk/rtx_render/`, shader files under `src/dxvk/shaders/rtx/`.
+
+## Source links at the pinned revisions
+
+| Trace | Dusklight | TP |
 | :-- | :-- | :-- |
-| `rtx_light_manager.cpp` | **three** unguarded changes. Two are corrections about the RTXDI buffer index on API lights: `addExternalLight` preserves it across an overwrite, `prepareSceneData` range-checks it. Mechanism at `rtx_light_manager.cpp:824-828`. **A rebase that re-applies one and not the other gets the worse half of each.** The third: `prepareSceneData` snapshots the frame's active API lights into `m_activeExternalLights` *immediately before* `m_externalActiveLightList.clear()`, which is the only moment they exist — the capturer runs long after. **Dropping it does not fail to build; `GameCapturer` just silently stops seeing every light the game submits** | none |
-| `rtx_dusklight_{game,env}.h` | the `effectLight*` block under the `// Effect lights.` header (`game.h:305`) and the `effLights*` readouts (`env.h:331`). **Do not write a count here** — the invariants script prints the live one | additive |
-| `dxvk_imgui.cpp` | the **Effect Lights** section of the **Lights** tab | own block |
+| Environment | [setLight](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/src/d/d_kankyo.cpp#L2283) | [setLight](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/src/d/d_kankyo.cpp#L2242) |
+| Palette layout | [stage_palette_info_class](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/include/d/d_stage.h#L145) | [stage_palette_info_class](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/include/d/d_stage.h#L137) |
+| Sky visibility | [daVrbox_color_set](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/src/d/actor/d_a_vrbox.cpp#L69) | [daVrbox_color_set](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/src/d/actor/d_a_vrbox.cpp#L65) |
+| Cloud alpha | [TEV colour writes](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/src/d/actor/d_a_vrbox2.cpp#L308) | [TEV colour writes](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/src/d/actor/d_a_vrbox2.cpp#L304) |
+| Mist | [fog target](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/src/d/actor/d_a_kytag01.cpp#L94) | [fog target](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/src/d/actor/d_a_kytag01.cpp#L94) |
+| Pattern 9 | [custom colour request](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/src/d/actor/d_a_obj_sekizoa.cpp#L1567) | [custom colour request](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/src/d/actor/d_a_obj_sekizoa.cpp#L1564) |
+| Bloom | [threshold stages](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/src/m_Do/m_Do_graphic.cpp#L1571) | [threshold stages](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/src/m_Do/m_Do_graphic.cpp#L1166) |
+| Particle data | [dPa_simpleEcallBack::set](https://github.com/TwilitRealm/dusklight/blob/40457c6adb381928e4b5fef6ed459ed291edd5e2/src/d/d_particle.cpp#L808) | [dPa_simpleEcallBack::set](https://github.com/zeldaret/tp/blob/def29adbab12886082cd2d543d3cf71a7990894a/src/d/d_particle.cpp#L800) |
 
-**Materials** (`aurora-ao/docs/dx9/remix-material-interface.md` §9–§10)
+## Game-side entry points
 
-| File | Change | Guard |
+| Area | Verified in pinned sources | Missing integration |
 | :-- | :-- | :-- |
-| `rtx_instance_manager.cpp` | the emissive patch, one site; `CheckRtInstanceSize`'s constant needs updating whenever `RtSurface` grows | `rtx.dusklight.emissive.enable` |
-| `rtx_materials.h` | ramp endpoints on `RtSurface` (`data15.w`, `textureFlags` 15–16) | additive; size guarded |
-| `rtx_materials.cpp` | ramp/emissive/side-channel members in `hashStructByMemory` **and** `computeIdentityHash` | must sum to `sizeof(T)` exactly |
-| `surface.h`, `opaque_surface_material_interaction.slangh` | GPU fields; `albedo = mix(rampLo, rampHi, albedo)` | `rtx.dusklight.rampMaterials` |
-| `d3d9_rtx_utils.cpp` | `isVertexColorBakedLighting` per draw from `Specular.r` | falls back to the option |
-| `d3d9_rtx.cpp` | one matrep call at the tail of `processTextures` | `rtx.dusklight.matrep` |
+| Environment | `src/d/d_kankyo.cpp`, `drawKankyo`, `setLight`, `setSunpos`. Both copies compute the celestial Z component with a −48000 factor. | No `dKy_celestial_orbit_z_ratio` helper or Remix publisher. Derive and test the angle convention. |
+| Particles | `src/d/d_particle.cpp`, `dPa_simpleEcallBack::set` stores particle data including two alpha values, increments a count and can return success. | No API light submission. Validate which effects emit light and how long their handles live. |
+| Items | `src/d/actor/d_a_obj_item.cpp`, `daItem_c::_daItem_draw` can call `daItemBase_c::DrawBase` in `d_a_itembase.cpp`, which calls `mDoExt_modelUpdateDL`. | Candidate pickup source. Trace all resulting draws before assigning a metadata lifetime. |
+| GX | Aurora's `lib/gx/command_processor.cpp` decodes commands and batches draws. `lib/gx/pipeline.cpp` renders via WebGPU. | DX9 translation, material classification and ordered metadata writes. |
+| UI and mods | Dusklight's `src/dusk/ui/` and `src/dusk/mods/loader/` contain the port's own controls. | No option polling, replay logic or acknowledgement of F1 actions. |
 
-**API assets, made capturable and replaceable.** These change upstream
-*behaviour* rather than adding a branch, so a rebase re-applies intent, not an
-`if`. **Check them first.**
+The deleted forks referred to `src/dusk/remix_*.{cpp,hpp}`,
+`effect_lights.{cpp,hpp}` and Aurora's `docs/dx9/`. These names describe
+former integration points. The code above is available for comparison.
 
-| File | Change |
-| :-- | :-- |
-| `rtx_remix_api.cpp` | API mesh hashes derived from the submitted vertex/index data; upstream's `hack_getNextGeomHash` removed |
-| `rtx_scene_manager.cpp` `submitExternalDraw` | consults `getReplacementMaterial` before using the supplied material |
-| `rtx_light_manager.h` | `getActiveExternalLights()` and its `m_activeExternalLights` member. Exists only so the capturer can see API lights |
-| `rtx_game_capturer.{h,cpp}` | `captureLights` walks `getActiveExternalLights()` and keys those lights by the **application's handle**, via the `keyOverride` parameter added to `captureSphereLight`/`captureDistantLight` — a light whose colour or position moves hashes differently every frame, so hash-keying would export a new light per frame. Also one **unguarded upstream correction**: `captureDistantLight`'s new-light gate tests `distantLights`, where upstream tests `sphereLights`. A distant light's key can never be in `sphereLights`, so the gate never went false, `firstTime` held the *last* captured frame, and USD's linear interpolation ramped an exported sun up from black. **A rebase silently restores the upstream word and the ramp comes back.** Single-frame captures take the `isSingleFrame` path and never showed it |
+## Build and shader dependencies
 
-**HD texture packs** (`aurora-ao/docs/dx9/texture-replacements.md`)
+- `src/dxvk/meson.build` lists the atmosphere, **drawmeta**, grade and
+  texrep implementations and headers, emissive, env, game, water, AgX and
+  GT7. Check the header-only `rtx_dusklight_catrep.h` through its includes.
+  `src/d3d9/meson.build` explicitly lists `d3d9_rtx_matrep.h`.
+- `scripts-common/compile_shaders.py` walks the input tree. Inspect the
+  new `pass/dusklight/` sources, shared `pass/bloom/bloom_downsample.slangh`,
+  custom bloom passes, changes to existing bloom passes, and
+  `pass/tonemap/{agx,gt7}.slangh`. Keep the licensed GT7 reference separate.
+- Root `meson.build` places the local shader directory before RTXDI's
+  volumetrics include root. `algorithm/volume_lighting.slangh` wraps the
+  submodule header via an explicit path and macro rename. On an RTXDI
+  change from `30431e9f`, verify the included function, macro and search order.
+  Compiling without this wrapper would lose the custom fog field.
 
-| File | Change | Guard |
-| :-- | :-- | :-- |
-| `rtx_scene_manager.cpp` | `determineMaterialData` tail call **after** `as<OpaqueMaterialData>()`, albedo only — the conversion sets the sampler override and ignore-alpha flag, so it must not become a merge; plus one `usePreservePath` term and two `onFrameEnd` counters | `rtx.dusklight.texrep.enable` |
-| `d3d9_device.cpp` `BindTexture` | the rasterized/HUD site, and **the only place the fork touches this file** — dropping it loses the HUD half silently while the world half keeps working. Re-check with `git diff origin/main...HEAD -- src/d3d9/d3d9_device.cpp`: exactly two hunks, the include and `BindTexture` | `texrep.applyToRaster` |
+## Environment and lighting
 
-**Water** (`remix-material-interface.md` §11) shares rows with texture packs and
-with the ramp — which is why it was *rebased* rather than merged: it was built
-against a side band that had since been claimed, and the conflict's obvious
-resolution deletes texture packs. Read `DusklightSideChannels.md` before
-resolving a conflict here.
+- **Fog and sky.** `rtx_scene_manager.cpp` calls `applyFogOverride` and
+  `prepareSceneData`. Follow their separate guards into
+  `rtx_dusklight_atmosphere.{h,cpp}`, `rtx_global_volumetrics.{h,cpp}`
+  and `rtx_composite.cpp`. Keep the reset of unused ramp arguments, the
+  previous froxel range and legacy colour ownership in sync with
+  `pass/volume_args.h`, `utility/froxel.slangh`, `pass/composite/` and
+  `pass/dusklight/`. Check actual shader reads for every new host field.
+- **API lights.** In `rtx_light_manager.cpp`, preserve the old buffer
+  index on replacement in `addExternalLight`, range-check the previous
+  index when building the mapping and retire indices for undrawn external
+  lights. Snapshot active handles and lights before clearing the active
+  list. The accessor and storage are in `rtx_light_manager.h`. Verify an
+  animated light, a skipped frame, a reused handle and a camera cut.
+- **Capture.** `rtx_game_capturer.{h,cpp}` consumes the snapshot.
+  Sphere and distant capture use a handle override for API lights. Rect,
+  disk and cylinder report unimplemented capture. The dome is separate.
+  The new-distant-light test must consult `distantLights`. Check the
+  first and last frames of an animated export, including interpolation.
+- **External geometry.** `rtx_remix_api.cpp` hashes complete vertex
+  records for both position and UV hash components, with separate indices,
+  descriptor and layout inputs before precombining. Changing other vertex
+  bytes can change the hash. `SceneManager::submitExternalDraw` overrides
+  the material hash when supplied and checks material replacement per
+  submesh before using supplied or default material. This lookup alone
+  does not prove mesh substitution.
 
-| File | Change | Guard |
-| :-- | :-- | :-- |
-| `rtx_scene_manager.cpp` | the water branch, **after** the replacement lookup and **before** `as<OpaqueMaterialData>()` — load-bearing both ways; replacement coercion; two bounded logs | `water.enable`, `water.applyToReplacements` |
-| `rtx_instance_manager.cpp` | hides the projected overlay; texcoords from options | `hideProjectedLayer`, `animateTexcoords` |
-| `rtx_materials.{h,cpp}` | `texcoordElementCount`, `isTexcoordProjected` **in existing padding so the struct does not grow**; projective encoding in `writeGPUData` | additive |
-| `rtx_draw_call_tracker.cpp` | `_pad0` becomes `texcoordProjection`, same size | additive |
-| `surface.h`, `surface_interaction.slangh` | projective divisor in the eye-origin words | `textureFlags` 21–22 |
-| `rtx_opacity_micromap_manager.cpp`, `rtx_types.h`, `d3d9_rtx*` | plumbing | additive |
+## Materials and draw state
 
-**Overlay, bloom, plumbing**
+Use the [allocation table](DusklightSideChannels.md#allocated) before
+reconciling branches. Check this chain in order.
 
-| File | Change | Guard |
-| :-- | :-- | :-- |
-| `dxvk_imgui.{cpp,h}` | the F1 Dusklight overlay and its **eight** tabs — `DusklightOverlay.md` | own functions, one call site each |
-| `rtx_bloom.{h,cpp}` + `bloom.h` | the Dusklight bloom mode | `rtx.bloom.dusklight` |
-| `rtx_context.{h,cpp}` | `dispatchDusklightGrade`; bloom stage ordering | `DusklightGrade` enable |
-| `dxvk_objects.h`, `dxvk_device.cpp` | the modules exposed as `metaDusklight*` | additive |
+1. `src/d3d9/d3d9_rtx_utils.cpp` reads vertex colour intent and texture
+   transform flags. The count uses the low three bits. The projected
+   flag requires at least three components. `d3d9_rtx.cpp` copies pending metadata and calls the
+   material report. `d3d9_device.cpp::BindTexture` handles raster replacements.
+2. `rtx_materials.cpp` hashes the material channels and metadata flags.
+   `rtx_draw_call_tracker.cpp` packs the transform count with projection
+   in bit 8. `rtx_scene_manager.cpp` checks preserve eligibility, explicit
+   overrides, replacement and water handling, portals, then opaque fallback
+   with HD albedo substitution. Preserve this ordering.
+3. `rtx_instance_manager.cpp` handles layer hiding, water animation,
+   ramp setup and opaque emissive decisions. Recheck `CheckRtInstanceSize`
+   after layout changes. `rtx_materials.h` carries ramp flags in bits
+   15–16, emission source in 19–20 and projection in 21–22. Projection
+   uses a finite nonzero divisor row for three or four components.
+   The packed row and other ramp endpoint share `data15.xyz` and `.w`.
+4. Compare `concept/surface/{surface.h,surface_shared.h,surface_interaction.slangh}`
+   and `concept/surface_material/opaque_surface_material_interaction.slangh`.
+   Check the division guard (`abs(divisor) > 1e-9`), the projected path's
+   second normal restriction and `mix(rampLo, rampHi, albedo)`.
+   Projected surfaces are excluded in `rtx_opacity_micromap_manager.cpp`.
 
-**Tone mapping and auto exposure** (`ToneMappingExposureNotes.md`)
+## Options, overlay and diagnostics
 
-> **A different shape from every block above, and a rebase should expect that.**
-> The Dusklight work sits in `dusklight_*` files behind single guarded hooks.
-> This does not: it **rewrites** two upstream passes and edits eight upstream
-> shaders, and almost none of the filenames say `dusklight` — the name-matching
-> that produced the rest of this list would have found none of it.
+- `rtx_option_manager.{h,cpp}` adds the read export. Check the setter and
+  registration pointers in `rtx_remix_api.cpp`, plus edit targets and
+  deferred values. `src/util/config/config.cpp` separately sorts and writes
+  the Dusklight block. `rtx_options.h` defaults `useNewGuiInputMethod` off.
+- `src/dxvk/imgui/dxvk_imgui.{h,cpp}` owns F1, the eight tabs and protocol
+  strip. Check the option declarations in `rtx_dusklight_{game,env}.h`.
+  `src/dxvk/dxvk_objects.h` and `dxvk_device.cpp` expose renderer modules.
+- `rtx_types.cpp` calls `catrep::note`. `rtx_scene_manager.cpp` polls the
+  `NoSave` counter. `rtx_dusklight_catrep.h` caps the report at 4096
+  textures and latches the first value. Material reporting has its own
+  `Shape` size check and XXH3 hash in `src/d3d9/d3d9_rtx_matrep.h`.
 
-`rtx_auto_exposure.{h,cpp}` and `auto_exposure*.comp.slang` are **rewritten**
-(removed options stay registered as deprecated no-ops).
-`rtx_tone_mapping.{h,cpp}` and `rtx_local_tone_mapping.{h,cpp}` take a
-`tonemapOperator` enum in place of `finalizeWithACES`, migrated on load.
-`rtx_context.cpp` passes `resetHistory` to auto exposure on a camera cut, which
-upstream never did. `tonemapping.h`, `local_tonemapping.h`,
-`tonemapping_apply_tonemapping.comp.slang`, `local_tonemapping.slangh`,
-`luminance.comp.slang` and `final_combine.comp.slang` carry the operator args,
-the dispatch and `localTonemapRuler()` — and the missing `suppressBlackLevelClamp`
-fix. `ThirdPartyLicenses.txt` gains three MIT notices.
+## Post-processing
 
-**Three things to check first here:**
-1. `ToneMappingApplyToneMappingArgs` is **exactly** at the 128-byte push-constant
-   limit, guarded by three `static_assert`s. If upstream adds a field, move the
-   operator arg blocks into a uniform buffer — do not shrink them.
-2. The operator enum is mirrored in `rtx_agx.h` and `tonemapping.h`, tied by
-   `static_assert`.
-3. `rtx.autoExposure`'s deprecated options must stay registered, or existing
-   `rtx.conf` files log unknown-option noise.
+Trace grade and bloom slots in `rtx_context.{h,cpp}`, including motion
+blur and the tone mapper between slots. Verify `rtx_bloom.{h,cpp}` with
+the [game values and threshold](ToneMappingExposureNotes.md#dusklight-bloom-inputs).
 
-**`RtxOptions.md` is generated.** It will conflict; the resolution is to
-regenerate it by running the DLL on Windows, never to merge it by hand.
+For exposure and operator changes compare `rtx_auto_exposure.{h,cpp}`,
+`rtx_tone_mapping.{h,cpp}`, `rtx_local_tone_mapping.{h,cpp}`,
+`pass/tonemap/` and `pass/local_tonemap/`. Check history reset on cuts,
+deprecated settings and migration from `finalizeWithACES`.
+`rtx_tone_mapping.cpp` asserts that `ToneMappingApplyToneMappingArgs`
+fits the 128-byte limit in `dxvk_limits.h`. This is an upper bound.
+`rtx_agx.h` separately checks four operator values against shader constants.
 
----
+## Verification limits
 
-**Rule for every guarded hook:** one branch, no reformatting of surrounding code,
-and the guarded path calls into our module rather than inlining logic — so a
-conflict resolves by re-applying a single `if` rather than re-deriving intent.
-The two API rows are the deliberate exception.
-
-**Game side** (`dusklight-ao`): everything in `src/dusk/remix_*.{cpp,hpp}` and
-`effect_lights.{cpp,hpp}`. `d_kankyo.cpp` churn is one capture call following the
-existing `dKy_celestial_orbit_z_ratio` pattern; `d_particle.cpp` carries one
-guarded call at the tail of `dPa_simpleEcallBack::set`. Aurora's half of the
-material transport rebases against aurora, not against Remix.
+The invariant script checks selected source and documentation relationships.
+It cannot compile shaders, inspect the missing writer, verify capture files
+or certify the rendered game. Run from a checkout where `git ls-files`
+succeeds. Preserve the generated `RtxOptions.md` workflow and regenerate
+from a matching Windows DLL. The pinned headers and consumers take precedence
+over stale generated help.

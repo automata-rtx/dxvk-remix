@@ -332,16 +332,67 @@ rule stated in §8: the ruler measures the operator's curve, never the look on t
 
 ---
 
+## Dusklight bloom inputs
+
+The mapping below is for [the reconstruction baseline](DusklightRebase.md#reconstruction-baseline).
+The game-side publisher is missing. Read the final
+`mDoGph_gInf_c::getBloom()` state near draw entry. In both trees,
+`src/d/d_kankyo.cpp::setLight` blends table entries. Dusklight then calls
+`dusk::ApplyBloomOverride()` from `src/dusk/imgui/ImGuiBloomWindow.cpp`.
+The port's `game.bloomMode` separately chooses Dusk (`draw2`, default),
+Classic or Off in `src/m_Do/m_Do_graphic.cpp`. A bridge must account for
+that choice and avoid applying both game and DLL bloom.
+
+| Game field in `bloom_c` | Proposed `rtx.dusklight.env.*` value |
+| :-- | :-- |
+| `mEnable`, `mPoint` | `bloomEnable`, `bloomThreshold = mPoint / 255.0`. The normal palette logic disables bloom at 255. |
+| `mBlureSize`, `mBlureRatio` | `bloomBlurSize`, `bloomBlurRatio` in native byte units |
+| `mBlendColor`, `mMode` | Normalised RGB → `bloomTint`, alpha ÷ 255 → `bloomBaseWeight`, mode 1 → `bloomScreenBlend` |
+| `mMonoColor` | Normalised RGB → `monoColor`, alpha ÷ 255 → `monoAmount` |
+
+The Senses entry (3) in `src/d/d_kankyo_data.cpp` has zero mono alpha.
+Twilight entries 1 and 2 use 0x60. In both trees `d_a_demo00.cpp` can
+set `field_0x12fc` and `field_0x1278` to change the end entries and blend.
+The ordinary colour ratio is restored before the mono calculation. A
+table ID alone is insufficient to reconstruct a frame.
+
+**Threshold.** The first three GX TEV stages in TP and both PC paths
+average red and green, average that result with blue and add signed
+`-mPoint / 255`, then multiply the original colour by the clamped scalar.
+Trace SWAP1 and SWAP3 through Aurora's `lib/dolphin/gx/GXTev.cpp`,
+`lib/gx/regs.cpp::bp_tev_reg` and `lib/gx/shader.cpp`.
+
+In `bloom_dusklight_downsample.comp.slang` the initial 13-tap gather
+produces C, optionally converted to gamma space. The result before gain
+and the optional cap is `C * saturate(0.25R + 0.25G + 0.5B - T)`.
+`DxvkBloom::resolveDusklightParams` in `rtx_bloom.cpp` selects the game
+value only when `rtx.bloom.dusklight` (default off), `dusklightFollowGame`
+(default on) and `env.enable` are true. Then T is the nonnegative game
+threshold times `dusklightThresholdScale`. Otherwise the custom path uses
+`dusklightThreshold` (default 0.5). The initial dispatch clamps T to ≥ 0.
+
+**Pass order.** `rtx_context.cpp` runs grade, pre-tonemap bloom slot, motion
+blur, tone mapping, post-tonemap bloom slot, lens effects and output conversion.
+The custom pass selects one slot, post by default with `dusklightDisplaySpace`.
+The master bloom switch gates even mono. The in-place mono prepass uses
+red by default or BT.709 luminance by option, and can run with zero burn
+intensity or a disabled pyramid. Dusk loads its framebuffer texture before
+the mono draw. Check the actual sampled image before assuming equivalence.
+Dusk blurs levels 2–6 inclusive and uses `game.bloomMultiplier` while
+upsampling. The DLL uses one initial gather then `steps - 1` ring passes
+(four at default settings) and its own falloff. Equal threshold equations
+do not establish pixel parity.
+
 ## What was verified, and what was not
 
-**Confirmed in game** (2026-08-07, Dusklight, 3440x1440, DLSS Quality + 2x frame generation):
+**Historical game report from the previous integration** (2026-08-07, Dusklight, 3440x1440, DLSS Quality + 2x frame generation):
 
 - GT7 holds the physically scattered sky "considerably better" than the alternatives — the
   headline claim of §8/§9 and the reason the operator was added.
 - GT7 retains more colour in strong emissives such as lava.
-- `rtx.bloom.dusklightThreshold` at 0.485 under GT7 "noticeably helped". **What it is a
+- `rtx.bloom.dusklightThreshold` at 0.485 under GT7 (manual setting) "noticeably helped". **What it is a
   threshold *on* was corrected on 2026-08-21** and is now stated where it is implemented
-  (`bloom_dusklight_downsample.comp.slang:34-42`): one blue-weighted luminance key,
+  (`bloom_dusklight_downsample.comp.slang`, initial gather): one blue-weighted luminance key,
   `0.25R + 0.25G + 0.5B`, scaling the whole colour — **not** the per-channel subtraction
   the option help described for months. The observation above stands as an observation;
   the best-fit reasoning that originally picked 0.485 was written against the old
