@@ -2,10 +2,8 @@
 
 Use this guide to reconstruct the environment feed from the
 [pinned sources](DusklightRebase.md#reconstruction-baseline). The DLL can
-derive a dome and fog from game values. The producer that once supplied
-`rtx.dusklight.env.*` is missing. The old name `dusk::remix::captureEnv`
-is a search clue for recovered material. No current hook or timing guarantee
-follows from it.
+derive a dome and fog from game values. The `rtx.dusklight.env.*` producer
+is missing.
 
 Game paths below apply to both Dusklight and TP unless marked PC.
 Runtime filenames refer to `src/dxvk/rtx_render/` and shader paths to
@@ -39,6 +37,24 @@ Read the resulting fog and sky values separately when rebuilding the bridge.
 | `wether_pat0`, `wether_pat1`, `pat_ratio` | `colpatPrev`, `colpat`, `colpatBlend` | Previous and current pattern and blend fraction. Check actor overrides, especially §8.6. |
 | `mMoyaMode`, `mMoyaCount` | `moyaMode`, `moyaCount` | Readouts in `dxvk_imgui.cpp`. No density calculation reads these fields. |
 | `daytime`, `setSunpos()`, sky actors | `daytime`, `sunAzimuth`, `sunElevation`, `sunIsDay`, `sunActive`, `sunFade`, `skyHidden` | Clock and angles in degrees. The header defines azimuth 0 at +Z and 90 at +X. Verify axis conversion, visibility and fade against a frozen clock and moving camera. |
+
+### Ambient grade and celestial direction
+
+For `rtx_dusklight_grade.cpp`, try normalised `actor_amb_col` and
+`bg_amb_col[0]` RGB after wolf overrides as `actorAmbient` and `bgAmbient`.
+The screen-wide grade requires its own switch (off by default) and the feed.
+Defaults mix 25% actor with 75% background, normalise by BT.709 luminance
+with a near-black bypass, apply limits, then blend at strength 0.65.
+
+`setSunpos` stores `sun_pos` as a world position,
+while `moon_pos` is already an offset. Skip stale samples without a camera
+or in `F_SP200`. For a disc direction, normalise `sun_pos - eye` or
+`moon_pos`. Try `atan2(x,z)` and `atan2(y,hypot(x,z))` in degrees.
+`SetBaseLight` uses the separately updated `sun_light_pos` strictly between
+67.5° and 292.5° when `dKy_SunMoon_Light_Check()` passes. Compare that
+choice with `dKyr_moon_arrival_check` in `d_kankyo_rain.cpp`, which returns
+true above 285° or below 67.5°. Check both at 290° and verify visibility.
+The missing publisher's fade curve is unknown.
 
 ### Fog modifiers
 
@@ -197,9 +213,18 @@ and slice count. Verify the actual unit scale in the target configuration.
 
 In `d_kankyo_wether.cpp`, `dKankyo_cloud_Packet::draw` calls
 `drawCloudShadow` and `dKankyo_vrkumo_Packet::draw` calls `drawVrkumo`.
-The former responds to `mMoyaMode` in `d_kankyo_rain.cpp`. Neither tree
-has the former DX9 early return. Test mist, vrkumo, the skybox, sun/moon,
-lens flare and star draws independently before suppressing any of them.
+The former responds to `mMoyaMode` in `d_kankyo_rain.cpp`. Trace
+`cloud_shadow_move` separately from actor shadows. Both game trees queue
+`dKyw_Sun_Draw`, `dKyw_Sunlenz_Draw` and two star submissions separately.
+`dKyw_wether_draw2` queues vrkumo. Gate each submission independently and
+preserve `daVrbox_color_set` even when suppressing sky geometry.
+
+In `d_kankyo_rain.cpp` the vrkumo colour pass blends top toward bottom
+with `1 - mDistFalloff = 0.6 * min(length(mPosition.xz) / 15000, 1)^4`.
+The weight tops out at 0.6. Layer RGB scales are 1, 0.8 and 0.92. Alpha
+comes from `255 * mAlpha` per billboard. Count the conditional pass with
+colour writes disabled separately. The vrbox2 cloud model instead uses
+`vrbox_kumo_top_col.a`, blended from `kumo_shadow_col.a` in `setLight`.
 
 ### 8.2 Fog avoidance
 
@@ -226,10 +251,8 @@ where a pattern applies or whether it was sampled during a transition.
 
 ## 12. Verification status
 
-No integrated build was exercised in this audit. The old notes report
-improvements under default fog settings on 2026-08-18. They explicitly
-left mode 2 and the ambient grade untested in game. Retest all modes with
-a long outdoor ramp, an interior, the Sacred Grove transition, wolf senses
+Source review only. Retest all modes and the ambient grade with a long
+outdoor ramp, an interior, the Sacred Grove transition, wolf senses
 and a camera cut. Compare the published values, resolved DLL settings and
 rendered result separately. For bloom see [the threshold and feed](ToneMappingExposureNotes.md#dusklight-bloom-inputs).
 
@@ -260,17 +283,8 @@ is also enabled. Test both sources separately. In `prepareSceneData`, the
 physical LUT rebuild depends on positive physical weight and changes in
 sky colour or palette influence.
 
-**14.11 Historical ranges.** The following values came from a single
-reported 2026-08-06 session. The original logs are unavailable here.
+**14.11 Fog ranges.** Record fresh start and end distances in Hyrule Field
+and Lake Hylia. Check negative starts. Treat the `fogRampMode` tooltip's
+open-world endpoint as unverified.
 
-| Reported scene | Start | End |
-| :-- | --: | --: |
-| Hyrule Field | 0 | 60000 |
-| Long range | 500 | 120000 |
-| Negative start | −10000 | 110000 |
-| Lake Hylia | −3000 | 70000 |
-
-33500 is the **midpoint** of the reported Lake Hylia interval. The
-`fogRampMode` tooltip and panel comment describe it as an endpoint.
-Record fresh start and end values in both areas before using any of these
-numbers for tuning.
+_[History cleanup](history/README.md) removed or replaced 24 lines from `bb4947d4`._

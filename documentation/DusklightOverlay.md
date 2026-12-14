@@ -3,8 +3,7 @@
 **The runtime implements the window and the option interface.** Neither
 the [pinned game nor Aurora](DusklightRebase.md#reconstruction-baseline)
 implements the other end. Treat UI descriptions of reconnects, automatic
-mod disabling and input capture as intended behaviour. The old
-`src/dusk/remix_bridge.cpp` and its verification ledger are unavailable.
+mod disabling and input capture as intended behaviour.
 The paths below refer to the DLL unless a game or Aurora path is named.
 
 ## Protocol registry
@@ -16,32 +15,18 @@ all game-supplied values. A green strip cannot establish freshness, successful
 device registration or support for every field. This number is separate
 from the Remix API version checked in `remixapi_InitializeLibrary`.
 
-**Protocol is at 18** (3 = overlay and warp,
-4 = clock, 5 = per-blade grass, 6 = controls,
-7 = effect lights and HD texture readouts shared this number,
-8 = effect light exclusion readout,
-9 = `effectLightDerivedReach` retired at 14,
-10 = `lanternInfiniteOil`, 11 = `effectLightMassExponent`,
-13 = `perBladeFlowers` plus `colpatPrev` and `colpatBlend` and the
-`bgWaterAlpha` / `bgAuxAlpha` / `bgFakeFogAlpha` and `roomLights*` readouts,
-14 = effect light reach and radius scales plus authored colour and radius
-and lantern settings with `effLightsAuthored` and `effLightsClasses`,
-15 = `effectLightSparks` and `effLightsSparks`,
-16 = `modsRunning` / `modCount` / `modList` and `modsEnabled`,
-17 = removal of the local light mirror and intended star billboard control,
-18 = `hideVrkumo` separate from `hideVrbox`).
+**Protocol is at 18** (3 = overlay and warp, 4 = clock, 5 = per-blade grass,
+6 = controls, 7 = effect lights and HD texture readouts, 8 = effect exclusions,
+9 = `effectLightDerivedReach` retired at 14, 10 = infinite oil, 11 = mass exponent,
+13 = flowers plus pattern / water / auxiliary / fake fog / room light readouts,
+14 = reach and radius scales plus authored lights and lantern settings,
+15 = sparks, 16 = mods, 17 = mirror removal and star control,
+18 = `hideVrkumo` independent of `hideVrbox`).
 
-Keep the registry above in its machine-readable form. Its older milestones
-record the intended protocol history. Compare the actual field sets before
-merging. For incompatible changes coordinate a new number on both sides,
-check outstanding branches for collisions and update the registry with
-`kRequiredProtocol`. A matching number alone cannot identify a partial merge.
-
-**Keep 12 reserved.** At `75f84e99` on `main`, the six sky colours are
-`Vector3` and three extra floats carry `kasumiInnerAlpha`,
-`kasumiOuterAlpha` and `kumoAlpha`. At `b9a32e44` on `Fixed-Function-dev`
-those floats are absent. Even the manual haze controls stop at the shader
-arguments in this checkout. See [the sky audit](DusklightAtmosphere.md#2-sky-actors-and-haze).
+Keep this registry machine-readable. Coordinate incompatible changes across
+both producers and consumers, check outstanding branches for collisions and
+update `kRequiredProtocol`. **Keep 12 reserved** for the divergent haze
+fields on `main`. See [the sky audit](DusklightAtmosphere.md#2-sky-actors-and-haze).
 
 ## 1. Read and write options
 
@@ -65,8 +50,7 @@ The getter locks the option update mutex and serialises the resolved value.
 A null, empty or unknown key returns zero. Otherwise it returns the required
 byte count **including the terminating NUL**. A null or undersized buffer
 receives no copy. Retry if the size grows between query and read. A resolved
-Boolean serialises as `True` or `False`. Handle missing keys explicitly in
-the new bridge. The fallback policy of the deleted game cannot be checked.
+Boolean serialises as `True` or `False`. Handle missing keys explicitly.
 
 **Write.** Obtain the interface via `remixapi_InitializeLibrary` as declared
 in `public/include/remix/remix_c.h`. Device registration has its own callback.
@@ -127,7 +111,11 @@ In Aurora's `lib/dolphin/pad/pad.cpp`, `PADBlockInput` neutralises
 release. Sticks lack that suppression and virtual input can be merged
 afterwards. `PADGetNativeButtonPressed` reads SDL directly. The game's
 `src/dusk/ui/controller_config.cpp` also polls native input and the SDL
-keyboard. Recheck capture, release and focus with both menus open.
+keyboard. After `PADRead`, `JUTGamePad.cpp` calls `updateActionBindings`.
+In `src/dusk/action_bindings.cpp` this can still read SDL and virtual
+actions. Gate gameplay there too, while keeping capture available. Check
+the exact invalid sentinel before decoding negative mouse bindings. Test
+held inputs on release and focus changes with both menus open.
 
 ## 3. Window and round trips
 
@@ -137,16 +125,24 @@ Input, Mods and Readouts. The upstream Effect Light controls and
 `game.effectLight*` have separate consumers. See the
 [rebase guide](DusklightRebase.md) for the runtime hooks.
 
-### Two round-trip contracts, one shape
+### Warp, binding and clock requests
 
 The DLL presents lists supplied by the game. The bridge must validate and
 resolve selections against the same list generation before acting.
 
 | Control | What the DLL sends or consumes | Pinned game reference |
 | :-- | :-- | :-- |
-| Warp | `env.warpRegions`, `env.warpMaps`, `env.warpRooms`, `env.warpPoints`, `warp.regionIndex`, `warp.mapIndex`, `warp.roomIndex`, `warp.pointIndex`, `warp.layer`, `warp.commit` | `src/dusk/ui/warp.cpp` clamps and validates `gameRegions`, then calls `dComIfGp_setNextStage(map.mapFile, room.roomPoints[state.pointIdx], room.roomNo, state.layer)`. List indices are distinct from room and spawn IDs. |
+| Warp | `env.warpStage` (resolved file), `env.warpRegions`, `env.warpMaps`, `env.warpRooms`, `env.warpPoints`, `warp.regionIndex`, `warp.mapIndex`, `warp.roomIndex`, `warp.pointIndex`, `warp.layer`, `warp.commit` | `src/dusk/ui/warp.cpp` clamps and validates `gameRegions`, then calls `dComIfGp_setNextStage(map.mapFile, room.roomPoints[state.pointIdx], room.roomNo, state.layer)`. List indices are distinct from room and spawn IDs. |
 | Input | `bind.port` (0–3), `bind.actionIndex`, `bind.captureCommit` and `bind.clearCommit`, plus aligned `env.bindActions` and `env.bindButtons` | Use `controller_config.cpp` as a reference. Conflict handling, cancellation and capture while blocked still need integration tests. |
 | Clock | `game.timeOfDay` plus `game.timeCommit`, `game.freezeTime`, `env.daytime` | `dScnKy_env_light_c::setDaytime` in both copies of `src/d/d_kankyo.cpp` wraps a 360-degree day. The six UI presets match debug values 90, 105, 165, 255, 285 and 345 degrees. |
+
+Test an immediate Warp after a region change. The button checks only for
+nonempty map, room and point lists. A stale list can still pass.
+
+`setDaytime` reads the saved clock before checking `using_time_control_tag`
+and clears the tag on exit. A freeze using this hook must request it on
+each update. Preserve competing requests and check other clock writers
+such as `d_a_kytag11.cpp`.
 
 Warp layer `-1` lets the game select a layer. Zero is explicit. Both
 copies of `src/d/d_com_inf_game.cpp` fold values at least 15 to `-1`.
@@ -178,3 +174,5 @@ inside expandable sections so their explanations remain reachable.
 Avoid duplicate widgets for one option in the same ID scope. Preserve the
 edit target when moving controls and verify Save, Discard and restart.
 Check UI text against the consuming code before trusting a status claim.
+
+_[History cleanup](history/README.md) removed or replaced 33 lines from `bb4947d4`._

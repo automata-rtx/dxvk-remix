@@ -1,7 +1,6 @@
 # Dusklight per-draw data
 
 This is the **receiver contract** for [the pinned runtime](DusklightRebase.md#reconstruction-baseline).
-The former DX9 backend reportedly used `D3DMATERIAL9` with lighting off.
 The pinned Aurora has no matching writer. Allocate and initialise every field
 explicitly, including zeros for unmarked draws. Ordinary D3D material defaults
 can accidentally select features. Keep HUD alpha and alpha testing independent
@@ -33,14 +32,31 @@ override first. With the Dusklight feature enabled, a candidate still needs
 both self-lit and authored flags and either the chroma or luminance threshold
 in `accepts`. A positive score alone cannot turn on emission. The pickup bit
 changes accepted radiance. The colour source option controls the resulting
-appearance. Reconstruct the TEV classification separately using Aurora's
-`lib/gx/shader_info.cpp` and `shader.cpp` as references. Neither establishes
-the old writer's classification rules.
+appearance. Test the colour stages for `GX_CC_RASC` and `GX_CC_RASA`
+separately from the alpha stages. Aurora's `lib/gx/shader_info.cpp` sets
+`sampledColorChannels` for `GX_CA_RASA` too. A bare texture pass-through
+fails the authored-colour criterion in `rtx_dusklight_emissive.h`.
 
-**Keep `Ambient.a` reserved.** It is hashed here. The separate
-`origin/claude/dusklight-remix-transparency-e7l766` branch uses it for
-`drawClass + drawPhase * 256` in `rtx_dusklight_transparency.cpp`. That
-decoder is absent from this revision.
+**Keep `Ambient.a` reserved.** It is hashed here. This revision has no
+ordered-transparency decoder.
+
+## Fixed-function capture and HUD
+
+In `src/d3d9/d3d9_rtx.cpp`, Remix orders eligible fixed-function stages by
+the low three bits of the texture coordinate index. It keeps at most two
+textures. Check the first selected stage for operations and transforms,
+especially when stage 1 uses a lower coordinate index than stage 0.
+`d3d9_rtx_utils.cpp` maps unsupported argument combinations to `None`.
+In `opaque_surface_material_blending.slangh` the three modulate operations
+share an RGB product but differ for alpha. Check opacity independently.
+
+`isRenderingUI` can trigger RTX injection and rasterise the triggering draw
+on the primary target. Check fixed-function orthographic detection with Z
+writes off and `rtx.uiTextures` separately. Subsequent draws normally stay
+rasterised, subject to `skipDrawCallsPostRTXInjection` and configured
+ray-traced targets. Log the first trigger and last world draw. Both games
+queue targeting graphics on `List3Dlast` in `src/d/d_attention.cpp` before
+the 2D game pass in `src/m_Do/m_Do_graphic.cpp`.
 
 ## Draw metadata and ordering
 
@@ -62,14 +78,18 @@ copies up to its size and restores its local size word. Only bit 0
 block without clearing it. Serialise writes with actual D3D submission and
 send an explicit clear after the marked run. A frame boundary is insufficient.
 
+In both game trees, follow `libs/JSystem/src/J3DGraphAnimator/J3DJoint.cpp`
+into `J3DGraphBase/J3DDrawBuffer.cpp`. A shape can join an existing
+material packet. In `J3DPacket.cpp`, `J3DMatPacket::draw` loads a material
+and iterates shapes. Carry the flag to the actual shape and its matrix
+groups. Test two shapes sharing a material with only one marked.
+
 In Aurora, `lib/gx/fifo.cpp` has a worker and `lib/aurora.cpp::end_frame`
 drains the FIFO. `lib/gx/command_processor.cpp` can merge adjacent draws in
 `draw_prim`. Indexed commands also reach `push_gx_draw` directly.
 `lib/gx/pipeline.cpp` currently submits WebGPU draws. Carry metadata in command
-order through both paths and prevent merging across changes. The historical
-`GX_AURORA_SET_DUSKLIGHT_DRAW_META` value `0x0058` has no definition in the
-pinned `include/dolphin/gx/GXAurora.h`. Defining an opcode also requires a
-writer and a decoder. In `lib/dolphin/gx/__gx.h`, `GX_WRITE_AURORA`
+order through both paths and prevent merging across changes. In
+`lib/dolphin/gx/__gx.h`, `GX_WRITE_AURORA`
 writes an 8-bit opcode and a 16-bit subcommand. The unknown-subcommand
 case logs an error without skipping an arbitrary payload. Keep encoder
 and decoder changes together.
@@ -84,7 +104,10 @@ The external handle for a valid index is `0xD05C000000000000 | index`.
 The runtime looks up an opaque external material with usable albedo.
 Dusklight's `src/dusk/texture_replacements.cpp` loads a directory into Aurora.
 Aurora's `lib/gfx/texture_replacement.cpp` scans DDS and PNG files.
-That loader alone supplies no Remix handles.
+In `lib/gx/texture.cpp` pointer and source replacements can change the texture
+before upload, including the TLUT path. To keep original texture hashes, trace
+both paths before substitution and register pack assets separately. The
+Aurora loader supplies no Remix handles.
 
 - **World** — `SceneManager::determineMaterialData` checks replacements and
   water before the fallback opaque conversion and `applyAlbedo`. The latter
@@ -133,3 +156,5 @@ and flags in `D3D9Rtx::internalPrepareDraw` on the first unmarked draw and
 the next frame. `GameCapturer::captureMaterial` exports texture, opacity
 and sampler information without this full metadata block.
 Repeat with a ramp, an opaque emitter, water and a raster HUD replacement.
+
+_[History cleanup](history/README.md) removed or replaced 14 lines from `bb4947d4`._

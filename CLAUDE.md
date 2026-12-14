@@ -1,10 +1,5 @@
 # Claude session notes — dxvk-remix (automata-rtx fork)
 
-**Interactive approval prompts are broken for the owner** — they always resolve
-as "no approval given". Read other public repos via `raw.githubusercontent.com`
-rather than `add_repo`, use a background watcher rather than `send_later`, and
-ask questions in plain chat.
-
 ## What this fork is for
 
 The target is Dusklight with a reconstructed GX to D3D9 fixed-function
@@ -47,9 +42,7 @@ carry a required effect, consider the Remix API or a runtime change.
 already contains custom work. The clean game and Aurora are pinned separately.
 **Push only your session branch** — the owner merges. Before
 anyone deletes a branch,
-`git rev-list --count origin/Fixed-Function-dev..origin/<branch>` must be `0`. A
-non-zero count is the normal state between milestones, which is why this is not a
-formality: it once stood between a routine cleanup and 19 commits of lost work.
+`git rev-list --count origin/Fixed-Function-dev..origin/<branch>` must be `0`.
 
 ## Protocol
 
@@ -119,3 +112,5 @@ the literal spelling first. For example, `kankyo` (環境) means environment,
 `kumo` (雲) cloud and `kasumi` (霞) haze. Look for both `wether` and
 `weather`, including `d_kankyo_wether.cpp`. Confirm the meaning through
 callers and writes in both game trees. The old glossary is unavailable.
+
+_[History cleanup](documentation/history/README.md) removed or replaced 8 lines from `bb4947d4`._

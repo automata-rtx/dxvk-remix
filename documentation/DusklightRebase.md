@@ -8,9 +8,9 @@ build success, compatibility in a running game or visual fidelity.
 
 ## Reconstruction baseline
 
-The paths under `dusklight-ao` and `aurora-ao` in these documents refer to
-the lost forks. Their game-side hooks, DX9 backend and test ledger are absent
-from the clean sources below. Treat earlier test reports as historical.
+The clean sources lack the former DX9 backend and game-side Remix hooks.
+For clues from older commits and divergent branches, see the
+[historical recovery notes](history/README.md).
 
 | Source | Revision | What to check |
 | :-- | :-- | :-- |
@@ -72,9 +72,17 @@ that can break even when a merge has no conflict. Renderer files are under
 | GX | Aurora's `lib/gx/command_processor.cpp` decodes commands and batches draws. `lib/gx/pipeline.cpp` renders via WebGPU. | DX9 translation, material classification and ordered metadata writes. |
 | UI and mods | Dusklight's `src/dusk/ui/` and `src/dusk/mods/loader/` contain the port's own controls. | No option polling, replay logic or acknowledgement of F1 actions. |
 
-The deleted forks referred to `src/dusk/remix_*.{cpp,hpp}`,
-`effect_lights.{cpp,hpp}` and Aurora's `docs/dx9/`. These names describe
-former integration points. The code above is available for comparison.
+**Shadow scope.** `rtx_dusklight_game.h` defaults `game.blobShadows` off.
+Both copies of `src/d/d_drawlist.cpp` still register simple shadows in
+`dDlst_shadowControl_c::setSimple`. Test any gate before `mSimpleNum`
+increments with items and NPCs. Trace `setReal` and `dDlst_shadowReal_c`
+separately for projected shadows. Check [weather packets](DusklightAtmosphere.md#81-mist-and-cloud-packets)
+before suppressing a moving texture.
+
+**Particle instances.** A successful `set` queues a position. The shared
+emitter's `executeAfter` can discard the queue, clip entries or add a local
+Y offset before emission. Compare accepted requests to visible particles
+before deciding which positions to light. Avoid counting the emitter twice.
 
 ## Build and shader dependencies
 
@@ -101,7 +109,10 @@ former integration points. The code above is available for comparison.
   previous froxel range and legacy colour ownership in sync with
   `pass/volume_args.h`, `utility/froxel.slangh`, `pass/composite/` and
   `pass/dusklight/`. Check actual shader reads for every new host field.
-- **API lights.** In `rtx_light_manager.cpp`, preserve the old buffer
+- **API lights.** `rtx_remix_api.cpp` turns a nonzero hash into a handle.
+Use `CreateLight` with a stable ID for updates, `DrawLightInstance` each
+active frame and `DestroyLight` on retirement. Submission is asynchronous.
+In `rtx_light_manager.cpp`, preserve the old buffer
   index on replacement in `addExternalLight`, range-check the previous
   index when building the mapping and retire indices for undrawn external
   lights. Snapshot active handles and lights before clearing the active
@@ -182,3 +193,5 @@ or certify the rendered game. Run from a checkout where `git ls-files`
 succeeds. Preserve the generated `RtxOptions.md` workflow and regenerate
 from a matching Windows DLL. The pinned headers and consumers take precedence
 over stale generated help.
+
+_[History cleanup](history/README.md) removed or replaced 7 lines from `bb4947d4`._
