@@ -102,27 +102,23 @@ namespace dxvk {
     const DWORD texcoordIndex = d3d9State.textureStages[stageIdx][DXVK_TSS_TEXCOORDINDEX];
     const DWORD transformFlags = d3d9State.textureStages[stageIdx][DXVK_TSS_TEXTURETRANSFORMFLAGS];
 
-    const auto textureTransformCount = transformFlags & 0x3;
+    const auto textureTransformCount = transformFlags & 0x7;
+    transformData.textureTransform = textureTransformCount != D3DTTFF_DISABLE
+      ? d3d9State.transforms[GetTransformIndex(D3DTS_TEXTURE0) + stageIdx]
+      : Matrix4();
 
-    if (textureTransformCount != D3DTTFF_DISABLE) {
-      transformData.textureTransform = d3d9State.transforms[GetTransformIndex(D3DTS_TEXTURE0) + stageIdx];
-
-      if (textureTransformCount > 2) {
-        ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Use of texture transform element counts beyond 2 is not supported in Remix yet (and thus will be clamped to 2 elements).")));
-      }
-
-      // Todo: Store texture transform element count (1-4) in the future.
-    } else {
-      transformData.textureTransform = Matrix4();
-    }
-
+    // The last output component supplies the divisor. Remix samples two coordinates.
+    transformData.projectedTextureCount = 0;
     if (transformFlags & D3DTTFF_PROJECTED) {
-      ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Use of projected texture transform detected, but it's not supported in Remix yet.")));
-
-      // Todo: Store texture transform projection flag in the future.
+      if (textureTransformCount == D3DTTFF_COUNT3 || textureTransformCount == D3DTTFF_COUNT4) {
+        transformData.projectedTextureCount = static_cast<uint8_t>(textureTransformCount);
+      } else {
+        ONCE(Logger::info("[RTX-Compatibility-Info] Projected 2D textures require COUNT3 or COUNT4. Ignoring projection."));
+      }
     }
 
-    switch (texcoordIndex) {
+    // The low word selects the coordinate set independently of the generation mode.
+    switch (texcoordIndex & 0xffff0000u) {
     default:
     case D3DTSS_TCI_PASSTHRU:
       transformData.texgenMode = TexGenMode::None;

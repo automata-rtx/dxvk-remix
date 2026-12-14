@@ -3043,6 +3043,7 @@ namespace dxvk {
 
         // Generate texcoords in the RT shader
         transformData.texgenMode = TexGenMode::CascadedViewPositions;
+        transformData.projectedTextureCount = 0;
 
         // Update the legacy material data with legacy value defaults as well as set the color textur since some of its data 
         // is still used through the Rt pipeline even though overrideMaterialData is specifide. 

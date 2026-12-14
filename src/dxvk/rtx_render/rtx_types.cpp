@@ -151,7 +151,8 @@ namespace dxvk {
       , pose(key.pose.value_or(Pose { key.worldPos }))
       , frameCreated(frameId)
       , textureTransform(key.textureTransform)
-      , texgenMode(key.texgenMode) {
+      , texgenMode(key.texgenMode)
+      , projectedTextureCount(key.projectedTextureCount) {
     // No prior data to diff against; every field is effectively new. Set all
     // dirty bits so downstream update logic that gates individual steps on
     // specific bits runs the full update on the RI's first submission.

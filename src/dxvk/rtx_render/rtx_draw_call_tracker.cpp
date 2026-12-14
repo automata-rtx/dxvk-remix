@@ -57,7 +57,7 @@ namespace dxvk {
     // force the dynamic path until the preserve path can refresh those fields. Bundle
     // into the catch-all Other bit so usePreservePath's isClear() check fails.
     if (std::memcmp(&ri->textureTransform, &key.textureTransform, sizeof(Matrix4)) != 0 ||
-        ri->texgenMode != key.texgenMode) {
+        ri->texgenMode != key.texgenMode || ri->projectedTextureCount != key.projectedTextureCount) {
       ri->dirtyFlags.set(ReplacementInstance::DirtyFlag::Other);
     }
     if ((ri->dirtyFlags & ReplacementInstance::kLookupDriftMask).isClear()) {
@@ -97,7 +97,7 @@ namespace dxvk {
       Matrix4 xform;
       Matrix4 textureTransform;
       uint32_t categories;
-      // Packed: cameraType (bits 0-7), texgenMode (bits 8-15), isUsingRaytracedRenderTarget (bit 16).
+      // Packed: cameraType (bits 0-7), texgenMode (bits 8-15), isUsingRaytracedRenderTarget (bit 16), projected count (bits 17-19).
       uint32_t miscFlags;
     };
 
@@ -121,7 +121,8 @@ namespace dxvk {
     static_assert(static_cast<uint32_t>(TexGenMode::Count) <= (1u << 8), "TexGenMode no longer fits in the 8 bits allocated to it in IdentityHashData::miscFlags");
     data.miscFlags = static_cast<uint32_t>(drawCallState.cameraType)
         | (static_cast<uint32_t>(drawCallState.getTransformData().texgenMode) << 8)
-        | (drawCallState.isUsingRaytracedRenderTarget ? (1u << 16) : 0u);
+        | (drawCallState.isUsingRaytracedRenderTarget ? (1u << 16) : 0u)
+        | (static_cast<uint32_t>(drawCallState.getTransformData().projectedTextureCount) << 17);
 
     return hashStructByMemory<IdentityHashData,
         &IdentityHashData::geoHash,
@@ -416,6 +417,7 @@ namespace dxvk {
       objectToWorld,
       drawCallState.getTransformData().textureTransform,
       drawCallState.getTransformData().texgenMode,
+      drawCallState.getTransformData().projectedTextureCount,
       drawCallState.getGeometryData().sourceVertexBufferAddress,
       // This is the original combined asset hash, which replacement lookups and mesh_<HASH> prims key on.
       drawCallState.getHash(RtxOptions::geometryAssetHashRule()),

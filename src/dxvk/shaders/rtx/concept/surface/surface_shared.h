@@ -86,6 +86,10 @@ static const uint32_t alphaBlendDissolveMask = 0x7u;
 // Position of the mode in the surface's texture flags.
 static const uint32_t alphaBlendDissolveShift = 19u;
 
+// Texture flags 24-26. Zero is affine, 1-4 identify the omitted unit coefficient of the divisor.
+static const uint32_t textureProjectionShift = 24u;
+static const uint32_t textureProjectionMask = 0x7u;
+
 // How a surface converted by rtx.enableAlphaBlendDissolve chooses the pixels it keeps as it fades, see rtx.alphaBlendDissolvePattern.
 enum class AlphaBlendDissolvePattern : uint32_t {
   // Keeps a pixel where its coverage exceeds blue noise.

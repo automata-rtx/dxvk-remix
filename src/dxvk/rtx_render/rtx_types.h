@@ -155,6 +155,7 @@ struct ReplacementInstance {
     // so they don't churn dirty flags.
     Matrix4 textureTransform = Matrix4();
     TexGenMode texgenMode = TexGenMode::None;
+    uint8_t projectedTextureCount = 0;
     const void* sourceVertexBufferAddress = nullptr;
     // Holds the original draw call's combined asset hash under geometryAssetHashRule.
     // Capture prims (mesh_<HASH>), tags and replacement lookups all key on this hash.
@@ -296,6 +297,7 @@ struct ReplacementInstance {
   // RtSurface state. See LookupKey for the dirty-flag rationale.
   Matrix4 textureTransform;
   TexGenMode texgenMode = TexGenMode::None;
+  uint8_t projectedTextureCount = 0;
 
   // Gates preserve vs dynamic dispatch and (future) split updaters. See DirtyFlag
   // and kLookupDriftMask / kDynamicFeatureMask for clear semantics.
@@ -681,6 +683,7 @@ struct DrawCallTransforms {
   bool enableClipPlane = false;
   Vector4 clipPlane{ 0.f };
   TexGenMode texgenMode = TexGenMode::None;
+  uint8_t projectedTextureCount = 0;
   std::shared_ptr<const std::vector<Matrix4>> instancesToObject;
   // Set for a rigid replacement baked with its bone B, where objectToWorld is O * B.
   // Skinning turns normals by B, then the instance turns them by the inverse transpose of O.

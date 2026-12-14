@@ -28,11 +28,12 @@
 #pragma warning(disable:30816)
 
 #include "surface_shared.h"
+#include "texture_projection.slangh"
 #include "rtx/utility/packing.slangh"
 
 struct Surface
 {
-  // Note: Currently aligned nicely to 240 bytes, avoid changing the size of this structure (as it will require
+  // Note: Currently aligned nicely to 256 bytes, avoid changing the size of this structure (as it will require
   // more 128 byte cachelines to be brought in for a single Surface read).
   u16vec4 data0a;
   u16vec4 data0b;
@@ -234,10 +235,20 @@ struct Surface
     }
   }
 
-  // Note: This is only a 4x2 matrix as currently our texture transform implementation only supports <= 2 elements, so the 3rd and 4th
-  // elements this matrix may generate are currently never used (nor is the perspective division when projection is enabled, though this may
-  // justify increasing this to a 4x3 matrix in the future for things projecting 3D coordinates down to 2D coordinates as this should be doable
-  // to support).
+  property uint textureProjection
+  {
+    get { return (data13.z >> textureProjectionShift) & textureProjectionMask; }
+  }
+
+  property vec4 textureDivisor
+  {
+    get
+    {
+      return unpackTextureDivisor(asfloat(data15.xyz), textureProjection);
+    }
+  }
+
+  // The numerator rows. Projected surfaces carry the divisor separately.
   property mat4x2 textureTransform
   {
     get 
@@ -386,7 +397,7 @@ struct Surface
 
   property uint16_t texcoordBoundsBufferIndex
   {
-    get { return uint16_t(data15.y); }
+    get { return textureProjection ? uint16_t(0xffff) : uint16_t(data15.y); }
     set { data15.y = uint32_t(newValue); }
   }
 

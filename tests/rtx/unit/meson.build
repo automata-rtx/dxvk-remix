@@ -44,6 +44,18 @@ exe = executable('test_render_target_motion', files('test_render_target_motion.c
 test('test_render_target_motion', exe, env : test_env)
 tests += exe
 
+# Compile the production Slang projection helper to CPU code for numerical regression tests.
+texture_projection_cpu = custom_target('texture_projection_cpu',
+  input : 'test_texture_projection.slang',
+  output : 'texture_projection_cpu.cpp',
+  depend_files : files('../../../src/dxvk/shaders/rtx/concept/surface/texture_projection.slangh'),
+  command : [slang_compiler, '@INPUT@', '-I', shader_directory,
+    '-target', 'cpp', '-entry', 'testTextureProjection', '-Wno-30081', '-o', '@OUTPUT@'])
+exe = executable('test_texture_projection', files('test_texture_projection.cpp'), texture_projection_cpu,
+  win_subsystem : 'console', override_options : ['cpp_std='+dxvk_cpp_std])
+test('test_texture_projection', exe, env : test_env)
+tests += exe
+
 # Compile the production specular albedo estimates to CPU code for a lobe sampling regression test.
 specular_sampling_albedo_cpu = custom_target('specular_sampling_albedo_cpu',
   input : 'test_specular_sampling_albedo.slang',

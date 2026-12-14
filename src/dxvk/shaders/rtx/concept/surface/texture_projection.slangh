@@ -1,0 +1,54 @@
+/*
+* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+// RtSurface swaps the largest coefficient with W and normalizes it to one.
+float4 unpackTextureDivisor(float3 q, uint projection)
+{
+  switch (projection)
+  {
+    case 1: return float4(1.f, q.y, q.z, q.x);
+    case 2: return float4(q.x, 1.f, q.z, q.y);
+    case 3: return float4(q.xy, 1.f, q.z);
+    default: return float4(q, 1.f);
+  }
+}
+
+// Divide at the hit, then linearize U/Q and V/Q there for the tangent and footprint
+// routines. The new vertex differences are the quotient-rule derivatives.
+float2 projectTextureCoordinates(inout float2 uv[3], float3 divisors, float3 bary)
+{
+  const float q = dot(divisors, bary);
+  const float inverseQ = abs(q) > 1.e-8f ? rcp(q) : 0.f;
+  const float2 hit = (uv[0] * bary.x + uv[1] * bary.y + uv[2] * bary.z) * inverseQ;
+  if (!all(isfinite(hit)) || inverseQ == 0.f)
+  {
+    uv[0] = uv[1] = uv[2] = float2(0.f);
+    return float2(0.f);
+  }
+  for (uint i = 0; i < 3; ++i)
+  {
+    const float2 tangentUv = hit + (uv[i] - hit * divisors[i]) * inverseQ;
+    uv[i] = all(isfinite(tangentUv)) ? tangentUv : hit;
+  }
+  return hit;
+}

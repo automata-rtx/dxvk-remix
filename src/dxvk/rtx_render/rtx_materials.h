@@ -137,8 +137,20 @@ inline Vector2 calcScrollDirection(float angleDegrees) {
   }
 }
 
+// A translation after projective division adds offset * Q to the numerator before division.
+inline void addTextureOffset(Matrix4& transform, const Vector2& offset, uint8_t projectedCount) {
+  if (projectedCount) {
+    assert(projectedCount == 3 || projectedCount == 4);
+    for (auto& column : transform.data) {
+      column.xy() += offset * column[projectedCount - 1];
+    }
+  } else {
+    transform.data[3].xy() += offset;
+  }
+}
+
 // Returns T(offset) * R(rotation) * S(scale) * capturedTransform, with the rotation in degrees.
-inline Matrix4 composeTextureTransform(const Matrix4& capturedTransform, const Vector2& scale, const Vector2& offset, float rotation) {
+inline Matrix4 composeTextureTransform(const Matrix4& capturedTransform, const Vector2& scale, const Vector2& offset, float rotation, uint8_t projectedCount = 0) {
   Matrix4 transform = capturedTransform;
   if (scale == Vector2(1.f) && rotation == 0.f && offset == Vector2(0.f)) {
     return transform;
@@ -156,7 +168,7 @@ inline Matrix4 composeTextureTransform(const Matrix4& capturedTransform, const V
     }
   }
 
-  transform.data[3].xy() += offset;
+  addTextureOffset(transform, offset, projectedCount);
   return transform;
 }
 
@@ -186,7 +198,7 @@ struct RtSurface {
   // Adds the wrapped scroll offset to textureTransform.
   Matrix4 getTextureTransform(uint64_t timeUs) const {
     Matrix4 transform = textureTransform;
-    transform.data[3].xy() += getTextureScrollOffset(timeUs);
+    addTextureOffset(transform, getTextureScrollOffset(timeUs), projectedTextureCount);
     return transform;
   }
 
@@ -322,6 +334,8 @@ struct RtSurface {
     writeGPUHelper(data, offset, instanceToWorld.data[3].y);
     writeGPUHelper(data, offset, instanceToWorld.data[3].z);
 
+    uint32_t projection = 0;
+    Vector3 packedDivisor(0.f);
     if (eyeParams) {
       // eye vectors are aliased with texture transform
       writeGPUHelper(data, offset, eyeParams->eyeRightU[0]);
@@ -333,8 +347,29 @@ struct RtSurface {
       writeGPUHelper(data, offset, eyeParams->eyeUpV[2]);
       writeGPUHelper(data, offset, uint32_t{});
     } else {
-      const Matrix4 composedTextureTransform = getTextureTransform(timeUs);
-      // Note: Only 2 rows of texture transform written for now due to limit of 2 element restriction.
+      Matrix4 composedTextureTransform = getTextureTransform(timeUs);
+      if (projectedTextureCount && texcoordBoundsBufferIndex == kSurfaceInvalidBufferIndex) {
+        // Projective transforms are invariant under common scaling. Normalize the largest
+        // coefficient to one, then store the remaining three in the unused bounds slot.
+        const uint32_t row = projectedTextureCount - 1;
+        Vector4 q;
+        uint32_t pivot = 0;
+        for (uint32_t i = 0; i < 4; ++i) {
+          q[i] = composedTextureTransform[i][row];
+          if (std::abs(q[i]) > std::abs(q[pivot])) {
+            pivot = i;
+          }
+        }
+        const float scale = q[pivot];
+        if (scale != 0.f && std::isfinite(scale)) {
+          for (auto& column : composedTextureTransform.data) {
+            column.xy() = column.xy() / scale;
+          }
+          q[pivot] = q.w;
+          packedDivisor = q.xyz() / scale;
+          projection = pivot + 1;
+        }
+      }
       writeGPUHelper(data, offset, composedTextureTransform.data[0].x);
       writeGPUHelper(data, offset, composedTextureTransform.data[1].x);
       writeGPUHelper(data, offset, composedTextureTransform.data[2].x);
@@ -380,7 +415,10 @@ struct RtSurface {
     textureFlags |= (static_cast<uint32_t>(alphaBlendDissolve) & alphaBlendDissolveMask) << alphaBlendDissolveShift;
     textureFlags |= isViewModel ? (1 << 22) : 0;
     textureFlags |= alphaState.additiveBlend ? (1 << 23) : 0;
-    // textureFlags bits 24-30 unused
+    static_assert(((textureProjectionMask << textureProjectionShift) & 0x00ffffffu) == 0);
+    assert((textureFlags & (textureProjectionMask << textureProjectionShift)) == 0);
+    textureFlags |= projection << textureProjectionShift;
+    // textureFlags bits 27-30 unused
 
     writeGPUHelper(data, offset, textureFlags);
 
@@ -394,8 +432,12 @@ struct RtSurface {
       writeGPUHelper(data, offset, eyeParams->eyeballOrigin.x);
       writeGPUHelper(data, offset, eyeParams->eyeballOrigin.y);
       writeGPUHelper(data, offset, eyeParams->eyeballOrigin.z);
+    } else if (projection) {
+      writeGPUHelper(data, offset, packedDivisor.x);
+      writeGPUHelper(data, offset, packedDivisor.y);
+      writeGPUHelper(data, offset, packedDivisor.z);
     } else {
-      // These fields alias eyeOrigin, which is only meaningful for eye surfaces.
+      // Eye origin, projected divisor and API UV bounds are mutually exclusive.
       writeGPUHelper(data, offset, texcoordBoundsOffset);
       writeGPUHelper(data, offset, texcoordBoundsBufferIndex);
       writeGPUHelper(data, offset, texcoordBoundsStride);
@@ -463,6 +505,7 @@ struct RtSurface {
   DxvkRtTextureOperation textureAlphaOperation = DxvkRtTextureOperation::SelectArg1;
   uint32_t tFactor = 0xffffffff;   // Value for D3DRS_TEXTUREFACTOR, default value of is opaque white
   TexGenMode texgenMode = TexGenMode::None;
+  uint8_t projectedTextureCount = 0;
   std::optional<RtEyeParams> eyeParams = {};
 
   bool doBuffersMatch(const RtSurface& surface) {

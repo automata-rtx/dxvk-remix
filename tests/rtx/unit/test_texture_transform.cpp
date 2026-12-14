@@ -308,6 +308,67 @@ namespace dxvk {
       checkTransform(0.0, Vector2(-1.5f, -0.6875f));
     }
 
+    void testProjectedPacking() {
+      static_assert(kSurfaceGPUSize == 256);
+      RtSurface surface = makeSurface();
+      surface.isViewModel = true;
+      surface.isRaytracedRenderTargetScreenSpace = true;
+      surface.alphaState.additiveBlend = true;
+      surface.alphaBlendDissolve = AlphaBlendDissolve::BlendedFade;
+      surface.isClipPlaneEnabled = true;
+      surface.clipPlane = Vector4(1.f, 2.f, 3.f, 4.f);
+      surface.textureScrollSpeed = Vector2(0.25f, 0.f);
+      for (uint8_t count : { 3, 4 }) {
+        for (uint32_t pivot = 0; pivot < 4; ++pivot) {
+          Matrix4 transform;
+          const uint32_t row = count - 1;
+          const Vector2 offset(0.5f, -0.5f);
+          for (uint32_t i = 0; i < 4; ++i) {
+            transform[i][row] = i == pivot ? -4.f : 0.25f * (i + 1);
+          }
+          surface.projectedTextureCount = count;
+          surface.textureTransform = composeTextureTransform(transform, Vector2(1.f), offset, 0.f, count);
+          PackedSurface packed {};
+          size_t size = 0;
+          surface.writeGPUData(packed.data(), size, SIZE_MAX, toMicroseconds(1.0), 42);
+          require(size == packed.size(), "Projected surface stride");
+          auto word = [&](size_t index) {
+            uint32_t value;
+            std::memcpy(&value, packed.data() + index * sizeof(value), sizeof(value));
+            return value;
+          };
+          auto scalar = [&](size_t index) {
+            float value;
+            std::memcpy(&value, packed.data() + index * sizeof(value), sizeof(value));
+            return value;
+          };
+          const auto flags = word(13 * 4 + 2);
+          require(((flags >> textureProjectionShift) & textureProjectionMask) == pivot + 1, "Divisor pivot");
+          const uint32_t otherFlags = (1u << 15) | (5u << 19) | (1u << 22) | (1u << 23);
+          require((flags & 0xff8000u) == otherFlags, "Projection must preserve the other texture flags");
+          require(word(63) == 42, "Projection must preserve the GPU material index");
+          for (uint32_t i = 0; i < 4; ++i) {
+            requireNear(scalar(56 + i), surface.clipPlane[i], "Clip plane");
+            const float q = i == pivot ? 1.f : scalar(60 + (i == 3 ? pivot : i));
+            requireNear(q, transform[i][row] / -4.f, "Packed divisor");
+            requireNear(scalar(44 + i), transform[i].x / -4.f + 0.75f * q, "Projected offset and scroll");
+            requireNear(scalar(48 + i), transform[i].y / -4.f - 0.5f * q, "Projected offset");
+          }
+        }
+      }
+      surface.textureScrollSpeed = Vector2(0.f);
+      surface.texcoordBoundsBufferIndex = 7;
+      surface.texcoordBoundsStride = 16;
+      auto reference = surface;
+      reference.projectedTextureCount = 0;
+      require(packSurface(surface, 0) == packSurface(reference, 0), "UV bounds take precedence");
+      surface.texcoordBoundsBufferIndex = kSurfaceInvalidBufferIndex;
+      surface.eyeParams = RtEyeParams{};
+      reference = surface;
+      reference.projectedTextureCount = 0;
+      require(packSurface(surface, 0) == packSurface(reference, 0), "Eye data takes precedence");
+    }
+
     void testSurfacePacking() {
       RtSurface surface = makeSurface();
       surface.textureTransform = composeTextureTransform(Matrix4(), Vector2(-1.0006f, 1.0006f), Vector2(1.25f, -2.5f), 90.f);
@@ -340,6 +401,7 @@ int main() {
     dxvk::testTextureTransform();
     dxvk::testTexcoordConvention();
     dxvk::testSurfacePacking();
+    dxvk::testProjectedPacking();
   } catch (const dxvk::DxvkError& error) {
     std::cerr << "TEST FAILED: " << error.message() << std::endl;
     return -1;

@@ -1080,6 +1080,7 @@ namespace dxvk {
     // mirrors how objectToWorld is updated downstream of the dirty-flag check.
     replacementInstance->textureTransform = input.getTransformData().textureTransform;
     replacementInstance->texgenMode = input.getTransformData().texgenMode;
+    replacementInstance->projectedTextureCount = input.getTransformData().projectedTextureCount;
 
     // For standalone draw calls, store the object-space bounding box for anti-culling.
     // For replacement draw calls, the aggregate AABB is computed inside drawReplacements.
@@ -1206,6 +1207,7 @@ namespace dxvk {
       // Mesh replacements don't support these.
       transforms.textureTransform = Matrix4();
       transforms.texgenMode = TexGenMode::None;
+      transforms.projectedTextureCount = 0;
 
       // RasterGeometry is a value member of MeshReplacement, not separately allocated.
       // The aliasing ctor makes a shared_ptr<RasterGeometry> that shares the ref-count

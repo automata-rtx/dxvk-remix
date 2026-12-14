@@ -580,10 +580,9 @@ SurfaceInteraction surfaceInteractionCreateImpl<let GenerateTangents : bool, let
 
   if (surface.texcoordBufferIndex != BINDING_INDEX_INVALID || surface.texcoordGenerationMode != uint(TexGenMode::None))
   {
-    // Note: This can be potentially extended to vec3 or vec4 if we ever want to support more than 2 texture transform elements
-    // (potentially useful for say cubemap sampling, but Remix has little use to actually render cubemaps properly outside
-    // of say sky capturing since ray traced reflections will replace most cubemap effects).
     vec2 texcoords[3];
+    vec3 divisors = vec3(1.f);
+    const bool projected = surface.textureProjection != 0;
 
     for (uint i = 0; i < 3; i++)
     {
@@ -633,28 +632,35 @@ SurfaceInteraction surfaceInteractionCreateImpl<let GenerateTangents : bool, let
         rawTextureCoordinate = float4(loadedTextureCoordinate, 1.0f, 1.0f);
       }
 
-      const vec2 transformedTextureCoordinate = mul(surface.textureTransform, rawTextureCoordinate);
-
-      // Todo: Perspective division here on the proper component (as specified by the number of elements the transform is expected to output)
-      // when projective texture transforms are enabled.
-
-      // Todo: Use the full vec4 here if transformedTextureCoordinate is ever expanded to be a vec4 (right
-      // now the other 2 components will never matter in our current implementation, and this covers the
-      // 1 component case as sampling from a 1D texture will just ignore the second coordinate, though not sure
-      // what would happen with a 2D texture given only a 1D transform result...).
-      texcoords[i] = transformedTextureCoordinate;
+      texcoords[i] = mul(surface.textureTransform, rawTextureCoordinate);
+      if (projected)
+      {
+        divisors[i] = dot(surface.textureDivisor, rawTextureCoordinate);
+      }
     }
 
     if (computePreviousTextureBasis)
     {
       vec2 previousTexcoords[3] = texcoords;
+      vec3 previousDivisors = divisors;
+      if (surface.texcoordGenerationMode == uint(TexGenMode::ViewPositions))
+      {
+        for (uint i = 0; i < 3; ++i)
+        {
+          const vec4 previousView = mul(cb.camera.worldToView, float4(previousWorldPositions[i], 1.0f));
+          previousTexcoords[i] = mul(surface.textureTransform, previousView);
+          if (projected)
+          {
+            previousDivisors[i] = dot(surface.textureDivisor, previousView);
+          }
+        }
+      }
+      if (projected)
+      {
+        projectTextureCoordinates(previousTexcoords, previousDivisors, bary);
+      }
       for (uint i = 0; i < 3; ++i)
       {
-        if (surface.texcoordGenerationMode == uint(TexGenMode::ViewPositions))
-        {
-          previousTexcoords[i] = mul(surface.textureTransform,
-            mul(cb.camera.worldToView, float4(previousWorldPositions[i], 1.0f)));
-        }
         if (cb.eyeArgs.enableEyes && surface.isEye)
         {
           previousTexcoords[i] = eyeCalcUvWhites(previousWorldPositions[i], surface.eyeBasisU, surface.eyeBasisV, surface.eyeOrigin);
@@ -674,7 +680,15 @@ SurfaceInteraction surfaceInteractionCreateImpl<let GenerateTangents : bool, let
       surfaceInteraction.previousTextureBasisValid &= surface.texcoordGenerationMode != uint(TexGenMode::CascadedViewPositions);
     }
 
-    const vec2 interpolatedTextureCoordinates = interpolateHitAttribute(texcoords, bary);
+    vec2 interpolatedTextureCoordinates;
+    if (projected)
+    {
+      interpolatedTextureCoordinates = projectTextureCoordinates(texcoords, divisors, bary);
+    }
+    else
+    {
+      interpolatedTextureCoordinates = interpolateHitAttribute(texcoords, bary);
+    }
     // Note: This is done due to input data from source applications potentially containing NaNs/Infs and thus needing to be sanitized before being
     // used in Remix. This is done here rather than earlier when texture coordinates are read from the buffer to only sanitize once rather than for
     // each of the 3 texture coordinate values. Do note however that keeping this as close to the interpolation step as possible is important to avoid

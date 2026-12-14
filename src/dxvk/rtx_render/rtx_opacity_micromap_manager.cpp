@@ -1049,7 +1049,7 @@ namespace dxvk {
     // Texcoord data is required
     if (instance.getTexcoordHash() == kEmptyHash ||
         // Texgen mode check excludes baked terrain as well
-        instance.surface.texgenMode != TexGenMode::None) {
+        instance.surface.texgenMode != TexGenMode::None || instance.surface.projectedTextureCount) {
       ONCE(Logger::info("[RTX Opacity Micromap] Instance does not have compatible texture coordinates. Ignoring the Opacity Micromap request."));
       return false;
     }

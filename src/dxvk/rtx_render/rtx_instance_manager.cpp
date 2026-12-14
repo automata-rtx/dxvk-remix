@@ -1376,8 +1376,10 @@ namespace dxvk {
           currentInstance.surface.normalObjectToWorld = *drawCall.getTransformData().normalObjectToWorld;
         }
 
+        currentInstance.surface.projectedTextureCount = drawCall.getTransformData().projectedTextureCount;
         currentInstance.surface.textureTransform = composeTextureTransform(drawCall.getTransformData().textureTransform,
-                                                                           textureScale, textureOffset, textureRotation);
+                                                                           textureScale, textureOffset, textureRotation,
+                                                                           currentInstance.surface.projectedTextureCount);
 
         currentInstance.surface.isStatic = !(hasTransformChanged || hasPreviousPositions) || currentInstance.m_materialType == MaterialDataType::RayPortal;
 
