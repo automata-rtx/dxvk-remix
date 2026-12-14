@@ -19,21 +19,14 @@ conflict handling in the port. See [input and requests](../DusklightOverlay.md#2
 
 ## Sky and fog
 
-- **One direction.** `DusklightAtmosphere.md` lines 218, 1983–1988 and 2186–2195
-  describe `dusk::remix::captureEnv` supplying the active body's angles,
-  including the moon at night. Test [the game vectors](../DusklightAtmosphere.md#ambient-grade-and-celestial-direction)
-  against the disc and shadows. For a distant API light try `-toBody` and
-  a full angular diameter in degrees. `rtx_remix_api.cpp` halves it and
-  `concept/light/distant_light.slangh` samples opposite the light direction.
-  `kWorldToDomeLight` already swaps Y and Z for the dome.
+- **One direction.** `DusklightAtmosphere.md` lines 218, 1983–1988 and
+  2186–2195 describe `dusk::remix::captureEnv` supplying the active body's
+  angles. See [direction checks](../DusklightAtmosphere.md#ambient-grade-and-celestial-direction).
 - **Haze.** `75f84e99` (protocol 12) adds `kasumiInnerAlpha`,
   `kasumiOuterAlpha` and `kumoAlpha` alongside RGB in `rtx_dusklight_env.h`.
-  Values are normalised. −1 means absent and zero is valid. In
-  `rtx_dusklight_atmosphere.cpp` the game-alpha switch selects reported
-  outer alpha or falls back to the slider, clamped to [0,1]. Mode 1 in
-  `dusklight_sky.comp.slang` uses `lerp(inner, outer, saturate(weight))`.
-  Protocol 18 lacks those fields and the shader branch. Test the blend
-  against the actual sky materials before adopting it.
+  Values are normalised. −1 means absent and zero is valid.
+  Only outer alpha drives the optional
+  [fixed haze mode](../DusklightAtmosphere.md#2-sky-actors-and-haze).
 - **Height cutoff.** Compare `23ec3d35` (`DusklightAtmosphere.md` §14.12) and `rtx_global_volumetrics.cpp`
   with the baseline. The experiment adds nonnegative camera height to fog
   depth and increases planet radius when needed. Test on high terrain with
@@ -46,19 +39,12 @@ conflict handling in the port. See [input and requests](../DusklightOverlay.md#2
 - `DusklightOverlay.md` lines 392–400 place the blob switch at
   `dDlst_shadowControl_c::setSimple`. The report covered dropped items.
   It establishes no suppression rule for projected actors or scrolling
-  effects. Use the [separate paths](../DusklightRebase.md#game-side-entry-points).
+  effects. Use the [separate paths](../DusklightRebase.md#shadow-suppression).
 - `DusklightAtmosphere.md` lines 1720–1727 place a guarded call at the
   successful tail of `dPa_simpleEcallBack::set`. Search `effect_lights.cpp`
-  if the fork resurfaces. For a glow test, `35243c3d` suggests RGB in
-  [0,1] with `max(rgb) - min(rgb) ≥ 0.50` or Rec.601 luma ≥ 0.70. These match the
-  material defaults in `rtx_dusklight_emissive.h`. Particle controls in
-  `rtx_dusklight_game.h` are independent. Test spray alongside flame.
-- `485e1952` raises a timing question about the spot registry. In both games,
-  `d_a_obj_fireWood2.cpp` offers a point light (`mPow = 500`) and a
-  `dKy_BossLight_set` path with a different strength scale. Sample around
-  `exeKankyo` in `d_kankyo.cpp`, which clears `field_0x0c18[i].field_0x26`
-  and replays pending lights from `field_0x0d58`. Check `effLightsVanilla`.
-  The old conversion to radiance is unknown.
-- For room lights, check the stay-room count, mask and validity before
-  reading `dungeonlight`. The ordinary room path caps the count at six and
-  can replace positions in the first two slots with the sun and moon.
+  if the fork resurfaces. See `35243c3d` for the proposed glow test.
+- `485e1952` questions when the bridge could read temporary lights.
+  Use [the registry and submission checks](../DusklightLighting.md)
+  before interpreting the “spot” count.
+
+_Moving guidance to the live docs removed or replaced 27 lines from `2727daf4`._

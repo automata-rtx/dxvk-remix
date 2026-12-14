@@ -61,9 +61,7 @@ with up to four influences and a virtual 256-entry palette keyed by slot
 and load generation. These counts describe different data structures.
 Neither experiment is in the pinned runtime.
 
-For a new test, trace `J3DMtxBuffer::calcWeightEnvelopeMtx` and `J3DShapeMtx.cpp`
-in both games. J3D can preblend weights and skip `0xffff` matrix loads.
-Aurora's `lib/gx/shader.cpp` divides the PNMTXIDX byte by three or uses
-the current matrix. Reuse a slot across two groups, mix rigid and weighted
-parts and change LOD. Check actual D3D limits too. The pinned
-`d3d9_adapter.cpp` advertises `MaxVertexBlendMatrixIndex = 8`.
+See [the pinned skinning path](../DusklightGeometry.md) before choosing a
+vertex declaration or reusing either experiment.
+
+_Moving guidance to the live docs removed or replaced 6 lines from `2727daf4`._

@@ -67,6 +67,12 @@ representative values, including a change to an existing value.
   `RtxOptionManager::applyPendingValues`. No fixed round-trip latency,
   delta cache, reconnect policy or atomic multi-key update is established.
   On reconnect publish a full snapshot before signalling readiness.
+- If caching sent values, scope the cache to a connection and the exact
+  serialised value. Invalidate it on device or DLL replacement. Retry failed
+  writes and verify a sample after reset. Test reconnecting to a fresh DLL
+  while the clock is frozen. A value unchanged in the game may be missing
+  in the new session. Log missing keys once and distinguish a local fallback
+  from a successfully read zero. Never replay a stale one-shot request.
 - Use `NoSave` for one-shot request counters. Latch the first observed value
   without acting and trigger on change. Pair each request with validated
   payload data. Test rapid edits, reconnects and repeated identical values.
@@ -122,13 +128,14 @@ held inputs on release and focus changes with both menus open.
 `showDusklightOverlay` draws the window with a status strip, Save/Discard,
 master switches and alerts. The tabs are Go, Lights, Sky, Surfaces, Scene,
 Input, Mods and Readouts. The upstream Effect Light controls and
-`game.effectLight*` have separate consumers. See the
-[rebase guide](DusklightRebase.md) for the runtime hooks.
+[`game.effectLight*`](DusklightLighting.md#submission-checks) have separate
+consumers. See the [rebase guide](DusklightRebase.md) for the runtime hooks.
 
-### Warp, binding and clock requests
+### Two round-trip contracts, one shape
 
-The DLL presents lists supplied by the game. The bridge must validate and
-resolve selections against the same list generation before acting.
+Warp and rebinding both use game-supplied lists. Resolve selections
+against the same list generation before acting. The clock uses the same
+request counter pattern with a scalar value.
 
 | Control | What the DLL sends or consumes | Pinned game reference |
 | :-- | :-- | :-- |
@@ -136,17 +143,27 @@ resolve selections against the same list generation before acting.
 | Input | `bind.port` (0–3), `bind.actionIndex`, `bind.captureCommit` and `bind.clearCommit`, plus aligned `env.bindActions` and `env.bindButtons` | Use `controller_config.cpp` as a reference. Conflict handling, cancellation and capture while blocked still need integration tests. |
 | Clock | `game.timeOfDay` plus `game.timeCommit`, `game.freezeTime`, `env.daytime` | `dScnKy_env_light_c::setDaytime` in both copies of `src/d/d_kankyo.cpp` wraps a 360-degree day. The six UI presets match debug values 90, 105, 165, 255, 285 and 345 degrees. |
 
-Test an immediate Warp after a region change. The button checks only for
+**Binding order and capture.** `src/dusk/action_bindings.h` defines an
+unordered map. Publish an explicit ordered action list and use it for both
+labels and index resolution. Publish `env.bindKeyboard` for the selected
+port, `env.bindCapturing` during capture and `env.bindStatus` for the result.
+In `controller_config.cpp` capture waits for neutral. Escape or reselecting
+the same action button clears the binding. The overlay tooltip promises
+displacement of a conflicting binding. The port's action assignment path
+does not implement that policy. Test conflicts on the same and different
+ports before promising displacement.
+
+**Warp.** Test an immediate Warp after a region change. The button checks only for
 nonempty map, room and point lists. A stale list can still pass.
-
-`setDaytime` reads the saved clock before checking `using_time_control_tag`
-and clears the tag on exit. A freeze using this hook must request it on
-each update. Preserve competing requests and check other clock writers
-such as `d_a_kytag11.cpp`.
-
 Warp layer `-1` lets the game select a layer. Zero is explicit. Both
 copies of `src/d/d_com_inf_game.cpp` fold values at least 15 to `-1`.
-The DLL clamps to [−1, 14]. Its clock slider follows game time while idle
+The DLL clamps to [−1, 14].
+
+**Clock.** `setDaytime` reads the saved clock before checking `using_time_control_tag`
+and clears the tag on exit. A freeze using this hook must request it on
+each update. Preserve competing requests and check other clock writers
+such as `d_a_kytag11.cpp`. A minute equals 0.25°. Keep display rounding
+out of the simulation and celestial feed. The slider follows time while idle
 and uses a local incrementing request counter so repeated edits can be
 queued without rereading a deferred value.
 

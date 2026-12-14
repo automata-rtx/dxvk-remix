@@ -56,6 +56,21 @@ choice with `dKyr_moon_arrival_check` in `d_kankyo_rain.cpp`, which returns
 true above 285° or below 67.5°. Check both at 290° and verify visibility.
 The missing publisher's fade curve is unknown.
 
+**Direction check.** Publish the active body's angles, including the moon
+at night. Keep azimuth in [−180°, 180°]. The sky shader folds the difference
+from `phi` once. An equivalent angle such as 350° can give a different
+haze weight from −10° near the seam. At `phi = −170°` the shader gives
+proximity 1 versus about 0.0123. Compare those inputs with the clock frozen.
+The shader reconstructs `(x,z,y)` from the angles and `kWorldToDomeLight`
+already swaps Y and Z. Avoid a second swap.
+
+For a separate `remixapi_LightInfoDistantEXT`, test `direction = -toBody`
+in world space and supply the **full** `angularDiameterDegrees`.
+`rtx_remix_api.cpp` halves it before conversion to radians.
+`concept/light/distant_light.slangh` samples toward the opposite of
+the light's travel direction. Verify disc alignment and shadow direction
+independently of [local light shaping](DusklightLighting.md#direction-and-attenuation).
+
 ### Fog modifiers
 
 - `dKy_fog_startendz_set` supplies **weighted target distances**. Read
@@ -96,6 +111,13 @@ declares both. `kasumiFrontWeightIsFromGame()` returns false. More importantly,
 uses `lerp(cb.kasumiOuter, cb.kasumiInner, sunProximity)`. Restoring only
 the alpha feed would leave both controls ineffective. A render test should
 vary the two colours independently and compare opposite azimuths.
+
+**If restoring fixed haze**, compare the [protocol 12 implementation](history/Game.md#sky-and-fog)
+at `75f84e99`. Its mode 1 computes `lerp(inner, outer, saturate(weight))`.
+With game alpha enabled, `kasumiOuterAlpha >= 0` overrides the slider.
+Test absent (−1), inner only (0), outer only (1) and manual override separately.
+Keep the current mode as a control. Check both host resolution and shader
+reads. The proposed blend still needs comparison with the game's materials.
 
 ## 3. Independent activation and frame timing
 
@@ -206,6 +228,16 @@ the end distance with smoothing, snap handling and metre bounds converted
 through `getMeterToWorldUnitScale()`. Check `previousFroxelMaxDistance`
 and `utility/froxel.slangh` across cuts. Grid allocation uses resolution
 and slice count. Verify the actual unit scale in the target configuration.
+
+**Horizontal fog cutoff.** Check the shell separately from grid range.
+For active outdoor fog, `rtx_global_volumetrics.cpp` takes the greater of
+the configured height in world units and `rampEnd`. The planet centre uses
+`project` from `src/util/util_vector.h` to remove camera height above the
+origin plane. The shell ceiling directly above the camera is therefore a
+world height. Log `dot(cameraPosition, sceneUpDirection)`, shell height
+and ramp end while climbing and shortening the ramp. If the camera reaches
+the ceiling, compare [the camera-height experiment](history/Game.md#sky-and-fog)
+before changing density.
 
 ## 8. Game interactions
 

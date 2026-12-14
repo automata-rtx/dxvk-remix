@@ -21,8 +21,8 @@ Use a full fetch of the fork if a revision is missing locally.
 | `b9a32e44` | Runtime baseline and active guides before both audits. |
 | `bb4947d4` | Pinned-source audit immediately before this history cleanup. |
 
-Each edited guide records its Git deletion count against `bb4947d4`,
-including lines replaced during editing. Historical timings, cost models,
+The active guides’ cleanup footers record deletions from `bb4947d4` to `2727daf4`,
+including replaced lines. Later edits are outside those counts. Historical timings, cost models,
 session instructions and unsupported visual claims remain recoverable in Git.
 For example, use these commands from the runtime repository.
 

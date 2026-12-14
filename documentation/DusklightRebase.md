@@ -1,10 +1,12 @@
 # Dusklight reconstruction and rebase guide
 
-Start with [the overlay protocol](DusklightOverlay.md) for the game interface,
-[per-draw data](DusklightSideChannels.md) for Aurora and
-[sky and fog](DusklightAtmosphere.md) or [bloom](ToneMappingExposureNotes.md#dusklight-bloom-inputs)
-for environment effects. This is a source audit. Nothing here establishes
-build success, compatibility in a running game or visual fidelity.
+Use the guide for the boundary you are rebuilding. These are source checks.
+Build success and visual behaviour still need testing.
+
+- **Game interface** — [overlay protocol, timing and input](DusklightOverlay.md)
+- **GX to D3D9** — [per-draw data and HUD](DusklightSideChannels.md) and [geometry and skinning](DusklightGeometry.md)
+- **Lighting** — [room and effect lights](DusklightLighting.md) and [sky, celestial lights and fog](DusklightAtmosphere.md)
+- **Post-processing** — [tone mapping, exposure and bloom](ToneMappingExposureNotes.md)
 
 ## Reconstruction baseline
 
@@ -72,17 +74,25 @@ that can break even when a merge has no conflict. Renderer files are under
 | GX | Aurora's `lib/gx/command_processor.cpp` decodes commands and batches draws. `lib/gx/pipeline.cpp` renders via WebGPU. | DX9 translation, material classification and ordered metadata writes. |
 | UI and mods | Dusklight's `src/dusk/ui/` and `src/dusk/mods/loader/` contain the port's own controls. | No option polling, replay logic or acknowledgement of F1 actions. |
 
-**Shadow scope.** `rtx_dusklight_game.h` defaults `game.blobShadows` off.
-Both copies of `src/d/d_drawlist.cpp` still register simple shadows in
-`dDlst_shadowControl_c::setSimple`. Test any gate before `mSimpleNum`
-increments with items and NPCs. Trace `setReal` and `dDlst_shadowReal_c`
-separately for projected shadows. Check [weather packets](DusklightAtmosphere.md#81-mist-and-cloud-packets)
-before suppressing a moving texture.
+### Shadow suppression
 
-**Particle instances.** A successful `set` queues a position. The shared
-emitter's `executeAfter` can discard the queue, clip entries or add a local
-Y offset before emission. Compare accepted requests to visible particles
-before deciding which positions to light. Avoid counting the emitter twice.
+In both games, `src/d/d_drawlist.cpp` shares a draw routine between two
+shadow types. A return from the top of `dDlst_shadowControl_c::draw` would
+skip both types and their GX state changes. Trace them separately.
+
+| Effect | How to identify it | Isolation test |
+| :-- | :-- | :-- |
+| Ground discs | `dComIfGd_setSimpleShadow` → `setSimple` → `mSimple`. The simple draw loop uses `GX_TG_MTX2x4` and `GX_TG_TEX0`. | `rtx_dusklight_game.h` defaults `game.blobShadows` off. Test a gate before registration increments `mSimpleNum` with both items and NPCs. |
+| Projected actors | `dComIfGd_setShadow` in `src/d/d_com_inf_game.cpp` calls `dComIfGd_setRealShadow`. Trace `setReal`, `imageDraw` and the `real->draw()` loop. | Check texture generation and projection separately. The controller uses `GX_TG_MTX3x4` from position and cycles the texture channel every draw. Preserve channel alignment when skipping a caster. |
+| Moving overlays | Follow [cloud and mist packets](DusklightAtmosphere.md#81-mist-and-cloud-packets) and [projected water](DusklightSideChannels.md#water-decoding). | Hold the camera still and log which draw and texture matrix change. A projected coordinate alone does not identify a shadow. |
+
+In `imageDraw`, test one, four and five active casters to exercise both
+full and partial texture copies. The PC path uses additive blending and
+pairs `GXCreateFrameBuffer` with `GXRestoreFrameBuffer`. TP uses logic OR
+and sets the viewport and scissor. Preserve the PC restore path.
+
+No single switch for all scrolling or projected effects has been established.
+Compare each suppression test with the original caster still visible to Remix.
 
 ## Build and shader dependencies
 
@@ -109,7 +119,8 @@ before deciding which positions to light. Avoid counting the emitter twice.
   previous froxel range and legacy colour ownership in sync with
   `pass/volume_args.h`, `utility/froxel.slangh`, `pass/composite/` and
   `pass/dusklight/`. Check actual shader reads for every new host field.
-- **API lights.** `rtx_remix_api.cpp` turns a nonzero hash into a handle.
+- **API lights.** Trace [light sources and counters](DusklightLighting.md)
+before choosing IDs. `rtx_remix_api.cpp` turns a nonzero hash into a handle.
 Use `CreateLight` with a stable ID for updates, `DrawLightInstance` each
 active frame and `DestroyLight` on retirement. Submission is asynchronous.
 In `rtx_light_manager.cpp`, preserve the old buffer

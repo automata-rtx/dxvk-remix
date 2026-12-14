@@ -14,6 +14,8 @@ behaviour, implemented DLL logic and observed results.
 | [Atmosphere](documentation/DusklightAtmosphere.md) | Palette, sky actors, fog, shader inputs and incomplete controls |
 | [Overlay](documentation/DusklightOverlay.md) | Reader and setter ABI, protocol registry, persistence and game references |
 | [Side channels](documentation/DusklightSideChannels.md) | CI-parsed material table, metadata lifetime and texture handles |
+| [Geometry](documentation/DusklightGeometry.md) | J3D matrix groups, palette reuse and fixed-function skinning limits |
+| [Lighting](documentation/DusklightLighting.md) | Room slots, temporary lights, shape and effect submission |
 | [Tone mapping and exposure](documentation/ToneMappingExposureNotes.md) | Operators, metering and the game bloom inputs |
 | [GT7 reference](src/dxvk/shaders/rtx/pass/tonemap/reference/README.md) | Provenance and licence. Fix the port and preserve the reference. |
 
