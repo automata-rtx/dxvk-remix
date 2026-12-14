@@ -82,6 +82,8 @@ public:
   const std::unordered_map<uint64_t, RtLight>& getExternallyTrackedLightTable() const { return m_externallyTrackedLights; }
   const Rc<DxvkBuffer> getLightBuffer() const { return m_lightBuffer; }
   const Rc<DxvkBuffer> getPreviousLightBuffer() const { return m_previousLightBuffer.ptr() ? m_previousLightBuffer : m_lightBuffer; }
+  // After prepareSceneData(), only submitted API lights have a current buffer slot.
+  const auto& getExternalLightTable() const { return m_externalLights; }
   const Rc<DxvkBuffer> getLightMappingBuffer() const { return m_lightMappingBuffer; }
   const Rc<DxvkBuffer> getLightIdentityBuffer() const { return m_lightIdentityBuffer; }
   bool isLightIdentityTableBuilt() const { return !m_lightIdentityData.empty(); }

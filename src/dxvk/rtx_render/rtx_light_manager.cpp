@@ -452,12 +452,12 @@ namespace dxvk {
         uint32_t newBufferIdx = range.offset + range.count;
         ++range.count;
 
-        // RTXDI needs a mapping from previous light idx to current (to deal with light list reordering)
-        if (light.getBufferIdx() != kNewLightIdx)
-          m_lightMappingData[m_currentActiveLightCount + light.getBufferIdx()] = (uint16_t)newBufferIdx;
-
-        // Also a mapping from current light idx to previous (for unbiased resampling)
-        m_lightMappingData[newBufferIdx] = light.getBufferIdx();
+        // Both directions start at kNewLightIdx. A stale slot must not index the previous buffer.
+        const uint32_t previousIdx = light.getBufferIdx();
+        if (previousIdx != kNewLightIdx && previousIdx < previousLightActiveCount) {
+          m_lightMappingData[m_currentActiveLightCount + previousIdx] = static_cast<uint16_t>(newBufferIdx);
+          m_lightMappingData[newBufferIdx] = static_cast<uint16_t>(previousIdx);
+        }
 
         // Record this light's stable identity indexed by its current buffer position (section A).
         // This lets a reservoir recover the light after renumbering, regardless of its age or

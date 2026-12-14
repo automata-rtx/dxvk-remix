@@ -221,8 +221,8 @@ private:
   void captureFrame(const Rc<DxvkContext> ctx);
   void captureCamera();
   void captureLights();
-  void captureSphereLight(const dxvk::RtSphereLight& rtLight);
-  void captureDistantLight(const RtDistantLight& rtLight);
+  void captureSphereLight(const dxvk::RtSphereLight& rtLight, XXH64_hash_t hash);
+  void captureDistantLight(const RtDistantLight& rtLight, XXH64_hash_t hash);
   void captureInstances(const Rc<DxvkContext> ctx);
   void newInstance(const Rc<DxvkContext> ctx, const RtInstance& rtInstance);
   void captureMaterial(const Rc<DxvkContext> ctx, const LegacyMaterialData& materialData,

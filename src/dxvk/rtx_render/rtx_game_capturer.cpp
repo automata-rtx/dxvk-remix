@@ -355,49 +355,47 @@ namespace dxvk {
   }
 
   void GameCapturer::captureLights() {
-    auto captureLight = [&](const RtLight& rtLight) {
-      assert(rtLight.getInitialHash() != 0);
-      switch (rtLight.getType()) {
-      default:
+    const auto& lights = m_sceneManager.getLightManager();
+    auto captureLight = [&](const RtLight& light, bool apiLight) {
+      // prepareSceneData clears the slot for undrawn and zero-intensity API lights.
+      if (apiLight && (light.getBufferIdx() == kNewLightIdx || light.getBufferIdx() >= lights.getActiveCount())) {
+        return;
+      }
+
+      // The stable identity survives motion and is shared across both API light pools.
+      const uint32_t identity = light.getStableIdentity();
+      const auto apiHash = [&] { return XXH3_64bits_withSeed(&identity, sizeof(identity), 0x4150494c49474854ull); };
+      switch (light.getType()) {
       case RtLightType::Sphere:
-        captureSphereLight(rtLight.getSphereLight());
-        break;
-      case RtLightType::Rect:
-        // Todo: Handle Rect lights
-        Logger::err("[GameCapturer][" + m_pCap->idStr + "] RectLight not implemented");
-        assert(false);
-        break;
-      case RtLightType::Disk:
-        // Todo: Handle Disk lights
-        Logger::err("[GameCapturer][" + m_pCap->idStr + "] DiskLight not implemented");
-        assert(false);
-        break;
-      case RtLightType::Cylinder:
-        // Todo: Handle Cylinder lights
-        Logger::err("[GameCapturer][" + m_pCap->idStr + "] CylinderLight not implemented");
-        assert(false);
+        captureSphereLight(light.getSphereLight(), apiLight ? apiHash() : light.getSphereLight().getHash());
         break;
       case RtLightType::Distant:
-        captureDistantLight(rtLight.getDistantLight());
+        captureDistantLight(light.getDistantLight(), apiLight ? apiHash() : light.getDistantLight().getHash());
+        break;
+      default:
+        ONCE(Logger::warn("[GameCapturer] Only sphere and distant lights can be captured."));
         break;
       }
     };
 
-    for (auto&& pair : m_sceneManager.getLightManager().getLightTable()) {
-      captureLight(pair.second);
+    for (const auto& pair : lights.getLightTable()) {
+      captureLight(pair.second, false);
     }
-    for (auto&& pair : m_sceneManager.getLightManager().getExternallyTrackedLightTable()) {
-      // Lights without a replacement instance are retained Remix API lights, which are not captured, like Remix API draws.
-      if (pair.second.getPrimInstanceOwner().getReplacementInstance() != nullptr) {
-        captureLight(pair.second);
-      }
+    for (const auto& pair : lights.getExternallyTrackedLightTable()) {
+      captureLight(pair.second, pair.second.getPrimInstanceOwner().getReplacementInstance() == nullptr);
+    }
+    for (const auto& pair : lights.getExternalLightTable()) {
+      captureLight(pair.second, true);
     }
   }
 
-  void GameCapturer::captureSphereLight(const dxvk::RtSphereLight& rtLight) {
-    const auto hash = rtLight.getHash();
+  void GameCapturer::captureSphereLight(const dxvk::RtSphereLight& rtLight, XXH64_hash_t hash) {
     pxr::GfRotation  rotation;
     rotation.SetIdentity();
+    const auto& shaping = rtLight.getShaping();
+    if (shaping.getEnabled()) {
+      rotation = pxr::GfRotation(-pxr::GfVec3d::ZAxis(), pxr::GfVec3f(&shaping.getDirection()[0]));
+    }
     if (m_pCap->sphereLights.count(hash) == 0) {
       const std::string name = dxvk::hashToString(hash);
       lss::SphereLight& sphereLight = m_pCap->sphereLights[hash];
@@ -410,13 +408,11 @@ namespace dxvk {
       sphereLight.radius = rtLight.getRadius();
       sphereLight.xforms.reserve(m_options.numFrames - m_pCap->numFramesCaptured);
       sphereLight.firstTime = m_pCap->currentFrameNum;
-      const dxvk::RtLightShaping& shaping = rtLight.getShaping();
       if (shaping.getEnabled()) {
         sphereLight.shapingEnabled = true;
         sphereLight.coneAngleDegrees = std::acos(shaping.getCosConeAngle()) * kRadiansToDegrees;
         sphereLight.coneSoftness = shaping.getConeSoftness();
         sphereLight.focusExponent = shaping.getFocusExponent();
-        rotation = pxr::GfRotation(-pxr::GfVec3d::ZAxis(), pxr::GfVec3f(&shaping.getDirection()[0]));
       }
       Logger::debug("[GameCapturer][" + m_pCap->idStr + "][SphereLight:" + name + "] New");
     }
@@ -428,9 +424,8 @@ namespace dxvk {
     sphereLight.finalTime = m_pCap->currentFrameNum;
   }
 
-  void GameCapturer::captureDistantLight(const RtDistantLight& rtLight) {
-    const auto hash = rtLight.getHash();
-    if (m_pCap->sphereLights.count(hash) == 0) {
+  void GameCapturer::captureDistantLight(const RtDistantLight& rtLight, XXH64_hash_t hash) {
+    if (m_pCap->distantLights.count(hash) == 0) {
       const std::string name = dxvk::hashToString(hash);
       lss::DistantLight& distantLight = m_pCap->distantLights[hash];
       distantLight.lightName = name;
