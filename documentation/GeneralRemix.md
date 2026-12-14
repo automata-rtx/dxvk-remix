@@ -1,10 +1,12 @@
-# General runtime changes
+# General Remix improvements
 
-The integration branch starts at NVIDIA `99ef3236` with Remix API 0.7.1. The older runtime is preserved at `b9a32e44`. Use the current public headers and runtime together. The bridge, DLSS preset selection, experimental GPU-resident scene and API table follow upstream.
+This guide covers the general-purpose changes on `codex/remix-general`. For an upstream update, start with the [merge checklist](#upstream-merge-checklist). For settings, see [exposure and tone mapping](#exposure-and-tone-mapping) and the [generated option reference](../RtxOptions.md).
+
+The first integration uses Remix API 0.7.1. Use matching public headers and runtime binaries. The bridge, DLSS preset selection, experimental GPU-resident scene and API table follow upstream.
 
 ## Exposure and tone mapping
 
-The default exposure mode remains Median. Center weighting changes the number of votes a pixel contributes. It leaves the pixel's luminance unchanged. All modes exclude black from the metered population, hold the previous exposure when there is no usable sample and receive camera cuts on the ordinary and DLSS Neural Rendering paths.
+The default exposure mode remains Median. Center weighting changes the number of votes a pixel contributes. It leaves the pixel's luminance unchanged. All modes exclude black from the metered population and receive camera cuts on the ordinary and DLSS Neural Rendering paths. With no usable sample, exposure holds its last value unless Trimmed mode has zero adaptation strength, which forces 1×.
 
 | Option | Values | Default |
 | --- | --- | --- |
@@ -25,19 +27,78 @@ The packed GPU surface stays at 256 bytes. Texture flags 24–26 encode the divi
 ## API assets and capture
 
 - The ordinary API mesh path hashes positions and UVs separately. The descriptor includes counts, layout, UVs, enabled bounds, normals, color and active skinning tuples. The index hash covers index order. Padding, addresses and unused bounds do not contribute. Expect asset IDs to change from the old counter-based implementation. Runtime mesh handles still identify allocations. GPU-resident geometry retains its allocation identifiers.
-- External submeshes check replacement materials by their own source hash. A missing material falls back to the draw's initial hash. The upstream external mesh capture exclusion remains in place.
+- External submeshes check replacement materials by their own source hash. A missing material restores the draw's initial hash and uses the default material without a replacement lookup. The upstream external mesh capture exclusion remains in place.
 - Light history uses upstream stable identities. A previous slot outside the previous buffer is unmapped in both directions. Capture reads valid current slots after light preparation, covering drawn API lights and retained scene lights. The capture key follows the identity through motion within a session.
 - The exporter supports sphere and distant lights. Sphere transforms are sampled, but radiance, radius, shaping parameters and distant direction are initialized on first appearance. First and last times cannot represent gaps in visibility. Check multi-frame exports before relying on animated lighting.
 
-## Configuration and verification
+## Configuration
 
 Configuration files serialize matching keys in lexical order. In-process x64 clients can resolve the separate C export `uint32_t getRtxOptionValue(const char* key, char* outValue, uint32_t valueSize)`. Pass a null buffer to query the size including NUL. Unknown keys return 0. An undersized buffer is untouched. Retry if the resolved value grew between calls.
 
-With the repository build tools on PATH, run from the project root in PowerShell.
+## Upstream merge checklist
+
+### Establish the comparison
+
+| Revision | Purpose |
+| --- | --- |
+| [`99ef3236`](https://github.com/NVIDIAGameWorks/dxvk-remix/commit/99ef3236bbb03c2a0ed37c672a0ddbc077dc1545) | Original NVIDIA base. Includes upstream API light history and DLSS preset controls. |
+| [`a132b88d`](https://github.com/automata-rtx/dxvk-remix/commit/a132b88da4cfb9ad81a1a91218118bd01bb34f62) | First integrated snapshot. Run `git diff 99ef3236 a132b88d` to recover the original general changes. |
+| [`b9a32e44`](https://github.com/automata-rtx/dxvk-remix/commit/b9a32e44cb2985ca6011369d16ae6db1a74b3408) | Older implementation preserved on `codex/remix-reference-20260822`. Use for historical intent only. Its surface allocations conflict with upstream and its API predates 0.7. |
+
+Before merging, start on the clean integration branch. These PowerShell commands fetch NVIDIA main for comparison, pin the candidate by SHA and list files changed on both sides. They leave the working tree and remote branches alone.
+
+```powershell
+$fork = git rev-parse HEAD
+git fetch --no-tags --no-recurse-submodules https://github.com/NVIDIAGameWorks/dxvk-remix.git refs/heads/main
+if ($LASTEXITCODE) { throw 'Upstream fetch failed' }
+$candidate = git rev-parse FETCH_HEAD
+$base = git merge-base $fork $candidate
+if ($LASTEXITCODE) { throw 'No common ancestor found' }
+git log --oneline "$base..$fork"
+$localPaths = git diff --name-only $base $fork
+git diff --name-only $base $candidate | Where-Object { $_ -in $localPaths }
+```
+
+Record all three SHAs before resolving conflicts on a separate branch in the fork. For each overlapping path, compare `git diff $base $fork -- <path>` and `git diff $base $candidate -- <path>`. Review the companion files below even when Git merges them cleanly. If upstream now implements a feature, verify the same behavior and remove only the redundant part. Keep upstream's light lifetime tracking and DLSS preset recreation logic.
+
+### Review each feature
+
+Use `git show <commit>` for the initial patch. Runtime files below live in [rtx_render](../src/dxvk/rtx_render) and shader paths are relative to [shaders/rtx](../src/dxvk/shaders/rtx).
+
+| Feature and original commits | What to check together |
+| --- | --- |
+| Configuration · `50335024` | [Config::serializeCustomConfig](../src/util/config/config.cpp) filters keys before sorting. In [rtx_option_manager.cpp](../src/dxvk/rtx_render/rtx_option_manager.cpp), preserve the resolved-value lock and size-query contract. Check that the built DLL exports `getRtxOptionValue` separately from `remixapi_Interface`. |
+| Lights · `3b003727` | [rtx_light_manager.cpp](../src/dxvk/rtx_render/rtx_light_manager.cpp) validates the previous slot against the **previous** count before writing either mapping. [GameCapturer::captureLights](../src/dxvk/rtx_render/rtx_game_capturer.cpp) runs after preparation invalidates undrawn slots. If frame ordering changes, recheck both API pools, the distinction between retained and replacement lights, and the distant-light map used for initialization. |
+| API meshes · `9f3d2283` | Compare `validateSurface` and `remixapi_CreateMesh` in [rtx_remix_api.cpp](../src/dxvk/rtx_render/rtx_remix_api.cpp) with [hashRemixSurface](../src/dxvk/rtx_render/rtx_remix_mesh.h) whenever vertex fields or skinning change. Keep attributes that affect buffer reuse in the topology key. In [rtx_scene_manager.cpp](../src/dxvk/rtx_render/rtx_scene_manager.cpp), preserve the source hash for matching while rendering with the replacement. |
+| Exposure · `5b19052a`, `ffcc62d5` | Trace both `autoExposure.dispatch` calls in [rtx_context.cpp](../src/dxvk/rtx_render/rtx_context.cpp) through [rtx_auto_exposure.cpp](../src/dxvk/rtx_render/rtx_auto_exposure.cpp) and the two `pass/tonemap/auto_exposure*` shaders. Preserve histogram weight limits, black-bin exclusion, cut resets and the compute-write to host-read barrier. Skip pending readbacks. |
+| Tone mapping · `f7394aae` | Review `rtx_tone_mapping.cpp`, `rtx_local_tone_mapping.cpp`, [operators.slangh](../src/dxvk/shaders/rtx/pass/tonemap/operators.slangh) and [localTonemapLuminance](../src/dxvk/shaders/rtx/pass/local_tonemap/local_tonemapping.slangh). Keep explicit operator choices ahead of legacy settings in the same layer. Retain the AgX and GT7 source registrations in [Meson](../src/dxvk/meson.build) and [license notices](../ThirdPartyLicenses.txt). |
+| Projection · `2eda49d6` | [d3d9_rtx_utils.cpp](../src/d3d9/d3d9_rtx_utils.cpp) masks count with `0x7` and generation mode with `0xffff0000`. Trace `projectedTextureCount` through draw identity, dirty checks, cached instances and surface packing. Clear it when replacing the transform for terrain or replacement geometry. Apply translation and scroll as offset × Q before division. Check current and previous texture bases and the opacity micromap exclusion. |
+| GPU test teardown · `21ee36a6` | Bare-device fixtures bypass D3D9 shutdown. Declare [TestDeviceCleanup](../tests/rtx/unit/test_device_cleanup.h) after the device and before its contexts. Verify the process exits successfully even when the test prints a pass before teardown. |
+
+### Check CPU and shader layouts
+
+- **Surfaces.** Compare [the CPU writer](../src/dxvk/rtx_render/rtx_materials.h), [shared flags](../src/dxvk/shaders/rtx/concept/surface/surface_shared.h), [shader reader](../src/dxvk/shaders/rtx/concept/surface/surface.h) and [divisor reconstruction](../src/dxvk/shaders/rtx/concept/surface/texture_projection.slangh) against the [packing rules](#projected-d3d9-textures). The first integration uses bit 15 for screen-space targets, 19–21 for dissolve, 22 for view models and 23 for additive blending. If upstream claims 24–26 or changes `data15`, redesign both sides and update the packing tests together.
+- **Push constants.** Compare [tonemapping.h](../src/dxvk/shaders/rtx/pass/tonemap/tonemapping.h) and [local_tonemapping.h](../src/dxvk/shaders/rtx/pass/local_tonemap/local_tonemapping.h) with the compiled SPIR-V member offsets and C++ sizes. The original global and local final passes each use all 128 bytes. Exposure uses 112 bytes and local luminance uses 96. The separate exposure readout buffer uses 32 bytes. Matching total sizes alone can hide field-order changes.
+
+### Verify the result
+
+After resolving dependency pins, update clean submodule checkouts with `git submodule update --init --recursive`. With the repository build tools on PATH, run from the project root in PowerShell. The unit install step stages the DLLs the API tests load.
 
 ```powershell
 ./build_dxvk.ps1 -BuildFlavour release -BuildSubDir _CompUnitTest_x64 -Backend ninja -EnableTracy false -SkipApics $true -InstallTags unit
+if ($LASTEXITCODE) { throw 'Build or unit staging failed' }
 meson test -C _CompUnitTest_x64 --no-rebuild -j 1
+meson test -C _CompUnitTest_x64 --no-rebuild -j 4
 ```
 
-`test_texture_transform` checks the packed bytes, including upstream field coexistence. `test_texture_projection` runs the Slang helper on the CPU with varying and singular divisors. `test_remix_mesh` checks hash inputs. `test_rtx_option` checks filtered output and buffer sizing. Regenerate `RtxOptions.md` from the documentation test after changing options. GPU fixtures that create their own device must finish background work through `TestDeviceCleanup` before process exit. Allow extra time for cold shader caches. The default suite does not establish visual parity, capture fidelity or frame cost.
+Check both results. The first integration passed 69 default tests on Windows x64. The [test manifest](../tests/rtx/unit/meson.build) excludes the optional NGX memory suite by default. Allow extra time for cold shader caches.
+
+| Area | Regression checks |
+| --- | --- |
+| Projection | `test_texture_transform` checks the packed bytes and coexistence with upstream fields. `test_texture_projection` executes the Slang helper on the CPU. On a textured triangle, vary Q across vertices and toggle COUNT3, COUNT4 and affine draws without changing the mesh. Check for stale transforms and distortion. |
+| Exposure and tone mapping | Meter a uniform image with center weighting on and off. The measured EV should agree. At the default Trimmed settings expect 70% retained weight. Test black frames, zero strength, cuts on both rendering paths, and each operator in global and local modes. Compare dark details and highlights with upstream at matched settings. |
+| API assets and lights | Run `test_remix_mesh`, `test_remix_api_version` and `test_remix_api_scene_lights`. Separately check identical submissions across launches and an unbound submesh after a replaced one. Capture moving sphere and distant lights over several frames. Verify first appearance, removal, omission and recreation against the [exporter limits](#api-assets-and-capture). |
+| Configuration | Run `test_rtx_option`, `test_rtx_option_dynamic` and `test_config_layer_api`. After option changes, review the `RtxOptions.md` generated by `test_documentation` in the build directory, copy it to the source root and rerun that test. |
+| Shutdown | If a GPU test crashes after its assertions, repeat `test_camera_reprojection_gpu`, `test_memory_allocator_mapping`, `test_shader_manager_sharing` and `test_replacement_graph_submission` together with `-j 4 --repeat 4`. Check exit codes and device-disposal logs. |
+
+After each merge, record the incoming NVIDIA SHA, the resulting fork commit, any features retired or changed, tests run and checks still outstanding. Keep the original comparison above for recovery. A passing suite alone leaves visual parity, exported animation and frame cost unverified.

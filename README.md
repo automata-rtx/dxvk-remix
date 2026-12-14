@@ -124,6 +124,7 @@ Alternatively, Remix API can be used to programmatically pass the game data to t
 
 ## Project Documentation
 
+- [General Remix improvements and upstream merge checklist](documentation/GeneralRemix.md)
 - [Anti-Culling System](/documentation/AntiCullingSystem.md)
 - [Contributing Guide](/CONTRIBUTING.md)
 - [Foliage System](/documentation/FoliageSystem.md)
