@@ -37,6 +37,7 @@
 #include "rtx_texture_manager.h"
 
 #include <remix/remix_c.h>
+#include "rtx_remix_mesh.h"
 #include "rtx_remix_pnext.h"
 
 #include "../dxvk_image.h"
@@ -112,8 +113,7 @@ namespace {
   }
 
 
-  // from rtx_mod_usd.cpp
-  XXH64_hash_t hack_getNextGeomHash() {
+  XXH64_hash_t getNextGpuResidentGeometryHash() {
     // This helper also runs from CS callbacks. It must not acquire s_mutex,
     // which API calls may hold while synchronizing the CS thread.
     static std::atomic<uint64_t> s_id { UINT64_MAX };
@@ -1284,16 +1284,9 @@ namespace {
     dst.indexCount = src.indices_count;
     static_assert(sizeof(src.indices_values[0]) == 4);
     dst.indexBuffer = dxvk::RasterBuffer { indexSlice, 0, sizeof(uint32_t), VK_INDEX_TYPE_UINT32 };
-    // look comments in UsdMod::Impl::processMesh, rtx_mod_usd.cpp
-    dst.hashes[dxvk::HashComponents::Indices] = dst.hashes[dxvk::HashComponents::VertexPosition] = hack_getNextGeomHash();
-    dst.hashes[dxvk::HashComponents::VertexTexcoord] = hack_getNextGeomHash();
-    dst.hashes[dxvk::HashComponents::GeometryDescriptor] = hack_getNextGeomHash();
-    dst.hashes[dxvk::HashComponents::VertexLayout] = hack_getNextGeomHash();
-    dst.hashes.precombine();
     return dst;
   }
 
-  // Unlike the hash-keyed path, the GPU-resident scene rejects meshes without surfaces.
   remixapi_ErrorCode createGpuResidentMesh(
     dxvk::D3D9DeviceEx* remixDevice,
     dxvk::GpuResidentScene& scene,
@@ -1306,6 +1299,14 @@ namespace {
     surfaces.reserve(info.surfaces_count);
     for (size_t i = 0; i < info.surfaces_count; i++) {
       surfaces.push_back(allocateSurfaceGeometry(remixDevice, info.surfaces_values[i]));
+
+      // The GPU-resident scene uses the descriptor as a per-allocation surface ID.
+      auto& hashes = surfaces.back().hashes;
+      hashes[dxvk::HashComponents::Indices] = hashes[dxvk::HashComponents::VertexPosition] = getNextGpuResidentGeometryHash();
+      hashes[dxvk::HashComponents::VertexTexcoord] = getNextGpuResidentGeometryHash();
+      hashes[dxvk::HashComponents::GeometryDescriptor] = getNextGpuResidentGeometryHash();
+      hashes[dxvk::HashComponents::VertexLayout] = getNextGpuResidentGeometryHash();
+      hashes.precombine();
     }
 
     // The slot is reserved only after the buffer allocations, which can throw.
@@ -1362,6 +1363,7 @@ namespace {
     allocatedSurfaces.reserve(info->surfaces_count);
     for (size_t i = 0; i < info->surfaces_count; i++) {
       allocatedSurfaces.push_back(allocateSurfaceGeometry(remixDevice, info->surfaces_values[i]));
+      dxvk::hashRemixSurface(info->surfaces_values[i], allocatedSurfaces.back().hashes);
     }
     std::lock_guard lock { s_mutex };
     const auto handle = reinterpret_cast<remixapi_MeshHandle>(

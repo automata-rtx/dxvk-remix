@@ -3153,10 +3153,11 @@ namespace dxvk {
         std::shared_ptr<const RasterGeometry>(submeshesRef, &submeshes[i]));
       state.drawCall.overrideCullMode(state.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
 
-      const MaterialData* material = m_pReplacer->accessExternalMaterial(submeshes[i].externalMaterial);
-      if (material != nullptr) {
-        state.drawCall.modifyMaterialData().setHashOverride(material->getHash());
-      } 
+      // Keep the original material hash for matching. Unbound submeshes share the draw's initial hash.
+      const MaterialData* pMaterial = m_pReplacer->accessExternalMaterial(submeshes[i].externalMaterial);
+      const XXH64_hash_t sourceHash = pMaterial != nullptr ? pMaterial->getHash() : matHash;
+      state.drawCall.modifyMaterialData().setHashOverride(sourceHash);
+      const auto pReplacement = pMaterial != nullptr ? m_pReplacer->getReplacementMaterial(sourceHash) : nullptr;
 
       const RtxParticleSystemDesc* pParticles = nullptr;
       if (state.optionalParticleDesc.has_value()) {
@@ -3166,10 +3167,11 @@ namespace dxvk {
       RtInstance* existingInstance = (replacementInstance->prims.size() > i)
           ? replacementInstance->prims[i].getInstance() : nullptr;
 
-      static MaterialData defaultMaterialData(LegacyMaterialData::createDefault());
-      auto& materialData = material != nullptr ? *material : defaultMaterialData;
+      static const MaterialData defaultMaterialData(LegacyMaterialData::createDefault());
+      const MaterialData& materialData = pMaterial != nullptr ? *pMaterial : defaultMaterialData;
+      const MaterialData& renderMaterialData = pReplacement != nullptr ? *pReplacement : materialData;
 
-      RtInstance* instance = processDrawCallState(ctx, state.drawCall, materialData, *replacementInstance, existingInstance, pParticles);
+      RtInstance* instance = processDrawCallState(ctx, state.drawCall, renderMaterialData, *replacementInstance, existingInstance, pParticles);
 
       if (instance != nullptr) {
         if (replacementInstance->root.getUntyped() == nullptr) {

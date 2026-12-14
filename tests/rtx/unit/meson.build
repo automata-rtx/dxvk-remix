@@ -102,6 +102,10 @@ exe = executable('test_pnext',  files('test_pnext.cpp'), include_directories : r
 test('test_pnext', exe, env: test_env)
 tests += exe
 
+exe = executable('test_remix_mesh',  files('test_remix_mesh.cpp'), include_directories : [test_include_path, remix_api_include_path],  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_remix_mesh', exe, env: test_env)
+tests += exe
+
 exe = executable('test_spatial_map',  files('test_spatial_map.cpp'), include_directories : remix_api_include_path,  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_spatial_map', exe, env: test_env)
 tests += exe
