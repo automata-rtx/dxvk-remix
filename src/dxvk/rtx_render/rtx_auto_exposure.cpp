@@ -323,6 +323,10 @@ namespace dxvk {
       ctx->bindResourceBuffer(AUTO_EXPOSURE_DEBUG_STATS_OUTPUT, args.writeDebugStats ? DxvkBufferSlice(m_readout) : DxvkBufferSlice());
       ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, AutoExposureShader::getShader());
       ctx->dispatch(1, 1, 1);
+      if (args.writeDebugStats) {
+        ctx->emitMemoryBarrier(0, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                               VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+      }
     }
 
     m_previousMode = args.averageMode;
