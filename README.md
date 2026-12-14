@@ -1,5 +1,7 @@
 # dxvk-remix
 
+**Dusklight reconstruction** — Start with the [rendering and RTX Remix integration plan](documentation/DusklightPlan.md).
+
 [![Build Status](https://github.com/NVIDIAGameWorks/dxvk-remix/actions/workflows/build.yml/badge.svg)](https://github.com/NVIDIAGameWorks/dxvk-remix/actions/workflows/build.yml)
 
 dxvk-remix is a fork of the [DXVK](https://github.com/doitsujin/dxvk) project, which overhauls the fixed-function graphics pipeline implementation in order to remaster games with path tracing.

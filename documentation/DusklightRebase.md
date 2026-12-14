@@ -1,5 +1,9 @@
 # Dusklight reconstruction and rebase guide
 
+Start with the [rendering and Remix integration plan](DusklightPlan.md) for
+the new runtime baseline, implementation order and acceptance checks.
+This guide describes the recovered fork at the revisions below.
+
 Use the guide for the boundary you are rebuilding. These are source checks.
 Build success and visual behaviour still need testing.
 

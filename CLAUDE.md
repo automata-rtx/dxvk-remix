@@ -4,8 +4,9 @@
 
 The target is Dusklight with a reconstructed GX to D3D9 fixed-function
 backend for RTX Remix. The former `dusklight-ao` and `aurora-ao` forks
-and their documentation are unavailable. Start with the source revisions
-and file comparison in [DusklightRebase](documentation/DusklightRebase.md).
+and their documentation are unavailable. Start with the
+[rendering and Remix integration plan](documentation/DusklightPlan.md).
+Use [DusklightRebase](documentation/DusklightRebase.md) for the recovered DLL.
 Check each claim against the pinned sources and distinguish intended
 behaviour, implemented DLL logic and observed results.
 
@@ -40,8 +41,10 @@ carry a required effect, consider the Remix API or a runtime change.
 
 ## Branches
 
-**`Fixed-Function-dev` is the runtime working branch.** The fork's `main`
-already contains custom work. The clean game and Aurora are pinned separately.
+**`Fixed-Function-dev` is the historical runtime reference.** Base new
+game-specific runtime work on a separate branch from `codex/remix-general`.
+The fork's `main` already contains custom work. The clean game and Aurora
+are pinned separately.
 **Push only your session branch** — the owner merges. Before
 anyone deletes a branch,
 `git rev-list --count origin/Fixed-Function-dev..origin/<branch>` must be `0`.
