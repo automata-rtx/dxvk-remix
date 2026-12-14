@@ -26,6 +26,7 @@
 
 #include "../../test_utils.h"
 #include "../../../src/dxvk/dxvk_device.h"
+#include "test_device_cleanup.h"
 #include "../../../src/dxvk/dxvk_instance.h"
 #include "../../../src/dxvk/rtx_render/rtx_shader_manager.h"
 
@@ -146,6 +147,7 @@ int main() {
       return 77;
     }
     const Rc<DxvkDevice> pDevice = pAdapter->createDevice(pInstance, pAdapter->features());
+    TestDeviceCleanup cleanup { pDevice };
     ShaderManager::getInstance()->setDevice(pDevice.ptr());
 
     testIdenticalVariantsShareOneShader();

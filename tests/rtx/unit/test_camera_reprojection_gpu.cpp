@@ -32,6 +32,7 @@
 #include "dxvk_adapter.h"
 #include "dxvk_context.h"
 #include "dxvk_device.h"
+#include "test_device_cleanup.h"
 #include "dxvk_instance.h"
 #include "rtx_render/rtx_camera.h"
 #include "rtx_render/rtx_context.h"
@@ -203,6 +204,7 @@ namespace {
     Rc<DxvkInstance> m_instance;
     Rc<DxvkAdapter> m_adapter;
     Rc<DxvkDevice> m_device;
+    TestDeviceCleanup m_cleanup { m_device };
     Rc<RtxContext> m_context;
   };
 
