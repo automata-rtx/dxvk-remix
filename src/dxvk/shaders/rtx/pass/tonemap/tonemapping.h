@@ -57,11 +57,31 @@ enum class ExposureAverageMode : uint32_t {
   Trimmed = 2,
 };
 
+enum class TonemapOperator : uint32_t {
+  None = 0,
+  ACES = 1,
+  AgX = 2,
+  GT7 = 3,
+};
+
 // Constants
 
 static const uint32_t ditherModeNone = 0;
 static const uint32_t ditherModeSpatialOnly = 1;
 static const uint32_t ditherModeSpatialTemporal = 2;
+
+// The CPU and shader use the same ST-2084 transfer function and GT7 shoulder.
+static const float kGt7PqM1 = 0.1593017578125f;   // (2610 / 4096) / 4
+static const float kGt7PqM2 = 78.84375f;          // (2523 / 4096) * 128
+static const float kGt7PqC1 = 0.8359375f;         // 3424 / 4096
+static const float kGt7PqC2 = 18.8515625f;        // (2413 / 4096) * 32
+static const float kGt7PqC3 = 18.6875f;           // (2392 / 4096) * 32
+static const float kGt7PqMaxLuminance = 10000.0f; // cd/m^2
+
+// In Gran Turismo 1.0 in the linear frame buffer corresponds to this many cd/m^2.
+static const float kGt7ReferenceLuminance = 100.0f;
+
+static const float kGt7CurveLinearSection = 0.444f;
 
 // Constant buffers
 
@@ -113,6 +133,40 @@ struct AutoExposureDebugStats {
   uint valid;
 };
 
+// AgX look transform and dynamic range, shared by the global and local tone mapping paths.
+struct AgxArgs {
+  vec3 lookSlope;
+  float lookOffset;
+
+  float lookPower;
+  float lookSaturation;
+  float minEv;                    // Log2 encode floor. Narrowing the range raises contrast.
+  float maxEv;
+};
+
+// The CPU computes the GT7 shoulder and ST-2084 target once per dispatch.
+struct Gt7Args {
+  float peakIntensity;
+  float kA;
+  float kB;
+  float kC;
+
+  float targetUcs;
+  float inputScale;
+  float outputScale;
+  float saturationBoost;
+};
+
+struct ToneMappingOperatorArgs {
+  AgxArgs agx;
+  Gt7Args gt7;
+
+  TonemapOperator tonemapOperator;
+  uint useLegacyACES;
+  uint enableAutoExposure;
+  float exposureFactor;
+};
+
 struct ToneMappingHistogramArgs {
   float toneCurveMinStops;
   float toneCurveMaxStops;
@@ -140,24 +194,20 @@ struct ToneMappingCurveArgs {
 };
 
 struct ToneMappingApplyToneMappingArgs {
-  uint toneMappingEnabled;
-  uint debugMode; // If true shows from left to right: Reinhard (0-0.25), Heji Burgess-Dawson (0.25-0.5), and dynamic tone mappers (0.5-1) along with a tone curve on the same screen.
-  uint enableAutoExposure;
-  uint colorGradingEnabled;
+  ToneMappingOperatorArgs tone;
 
-  float shadowContrast;       // See ToneMappingCurveArgs
-  float shadowContrastEnd;    // See ToneMappingCurveArgs
-  float exposureFactor;
+  uint toneMappingEnabled;
+  uint debugMode;
+  uint colorGradingEnabled;
   float contrast;
 
-  // Color grading
   vec3 colorBalance;
   float saturation;
 
   float toneCurveMinStops;
   float toneCurveMaxStops;
-  uint finalizeWithACES;
-  uint useLegacyACES;
+  float shadowContrast;
+  float shadowContrastEnd;
 };
 
 struct FastToneMappingArgs {

@@ -24,3 +24,30 @@
 #include "rtx/pass/local_tonemap/local_tonemapping.h"
 #include "rtx/utility/common.slangh"
 #include "rtx/utility/color.slangh"
+#include "rtx/pass/tonemap/operators.slangh"
+
+// Use the same response for exposure weights and guided upsampling. Keep look controls
+// neutral here so changing a preset or saturation only affects the final color.
+float localTonemapLuminance(float3 color, ToneMappingOperatorArgs tone)
+{
+  if (tone.tonemapOperator == TonemapOperator::AgX)
+  {
+    tone.agx.lookSlope = float3(1.0f);
+    tone.agx.lookOffset = 0.0f;
+    tone.agx.lookPower = 1.0f;
+    tone.agx.lookSaturation = 1.0f;
+    color = agxToneMapping(color, tone.agx);
+  }
+  else if (tone.tonemapOperator == TonemapOperator::GT7)
+  {
+    tone.gt7.saturationBoost = 1.0f;
+    color = gt7ToneMapping(color, tone.gt7);
+  }
+  else
+  {
+    // None still uses ACES for exposure fusion. Suppress the black clamp in both
+    // measurements so the guided filter can distinguish deep shadows.
+    color = ACESFilm(color, tone.useLegacyACES, true);
+  }
+  return calcBt709Luminance(linearToGamma(color));
+}

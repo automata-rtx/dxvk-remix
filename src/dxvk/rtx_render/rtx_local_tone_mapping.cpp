@@ -21,6 +21,7 @@
 */
 #include "rtx_local_tone_mapping.h"
 #include "rtx_tone_mapping.h"
+#include "dxvk_limits.h"
 #include "dxvk_device.h"
 #include "dxvk_scoped_annotation.h"
 #include "rtx_render/rtx_shader_manager.h"
@@ -37,6 +38,9 @@
 #include <rtx_shaders/final_combine.h>
 #include "rtx_imgui.h"
 #include "rtx/utility/debug_view_indices.h"
+
+static_assert(sizeof(FinalCombineArgs) <= dxvk::MaxPushConstantSize);
+static_assert(sizeof(LuminanceArgs) <= dxvk::MaxPushConstantSize);
 
 namespace dxvk {
   // Defined within an unnamed namespace to ensure unique definition across binary
@@ -128,12 +132,16 @@ namespace dxvk {
   
   DxvkLocalToneMapping::~DxvkLocalToneMapping()  {  }
 
+  void DxvkLocalToneMapping::deprecatedFinalizeWithACESOnChange(DxvkDevice*) {
+    DxvkToneMapping::migrateFinalizeWithACES(finalizeWithACESObject(), tonemapOperatorObject());
+  }
+
   void DxvkLocalToneMapping::showImguiSettings() {
     RemixGui::DragInt("Mip", &mipObject(), 0.06f, 0, 16);
     RemixGui::DragInt("Display Mip", &displayMipObject(), 0.06f, 0, 16);
     RemixGui::Checkbox("Boost Local Contrast", &boostLocalContrastObject());
     RemixGui::Checkbox("Use Gaussian Kernel", &useGaussianObject());
-    RemixGui::Checkbox("Finalize With ACES", &finalizeWithACESObject());
+    DxvkToneMapping::showOperatorSettings(tonemapOperatorObject());
     RemixGui::DragFloat("Exposure Level", &exposureObject(), 0.01f, 0.f, 1000.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
     RemixGui::DragFloat("Shadow Level", &shadowsObject(), 0.01f, -10.f, 10.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
     RemixGui::DragFloat("Highlight Level", &highlightsObject(), 0.01f, -10.f, 10.f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
@@ -172,16 +180,16 @@ namespace dxvk {
     }
 
     DebugView& debugView = ctx->getDevice()->getCommon()->metaDebugView();
+    const float exposureFactor = exp2f(safeEVLog2(exposure()) + RtxOptions::calcUserEVBias());
+    const auto tone = DxvkToneMapping::buildOperatorArgs(tonemapOperator(), enableAutoExposure, exposureFactor);
 
     {
       ScopedGpuProfileZone(ctx, "Luminance");
       LuminanceArgs pushArgs = {};
-      pushArgs.exposure = exp2f(safeEVLog2(exposure()) + RtxOptions::calcUserEVBias());
+      pushArgs.tone = tone;
       pushArgs.shadows = pow(2.f, shadows());
       pushArgs.highlights = pow(2.f, -highlights());
       pushArgs.debugView = debugView.debugViewIdx();
-      pushArgs.enableAutoExposure = enableAutoExposure;
-      pushArgs.useLegacyACES = RtxOptions::useLegacyACES();
       ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
       ctx->bindResourceView(LUMINANCE_ORIGINAL, rtOutput.m_finalOutput.view(Resources::AccessType::Read), nullptr);
       ctx->bindResourceView(LUMINANCE_OUTPUT, m_mips.views[0], nullptr);
@@ -262,18 +270,9 @@ namespace dxvk {
 
       uvec2 mipResolution = resolutionList[displayMipLevel];
       FinalCombineArgs pushArgs = {};
-      pushArgs.mipPixelSize = vec4 {
-        (float) mipResolution.x,
-        (float) mipResolution.y,
-        1.0f / mipResolution.x,
-        1.0f / mipResolution.y
-      };
-      pushArgs.exposure = exp2f(safeEVLog2(exposure()) + RtxOptions::calcUserEVBias());
-      pushArgs.resolution = uvec2 { finalResolution.width, finalResolution.height };
+      pushArgs.mipPixelSize = vec2 { 1.0f / mipResolution.x, 1.0f / mipResolution.y };
+      pushArgs.tone = tone;
       pushArgs.debugView = debugView.debugViewIdx();
-      pushArgs.enableAutoExposure = enableAutoExposure;
-      pushArgs.finalizeWithACES = finalizeWithACES();
-      pushArgs.useLegacyACES = RtxOptions::useLegacyACES();
       // Color grading uses the global tonemapper's rtx.tonemap.* grading options.
       pushArgs.colorGradingEnabled = DxvkToneMapping::colorGradingEnabled();
       pushArgs.colorBalance = DxvkToneMapping::colorBalance();

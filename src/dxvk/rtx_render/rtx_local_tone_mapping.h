@@ -30,6 +30,7 @@
 #include "../spirv/spirv_code_buffer.h"
 #include "../util/util_matrix.h"
 #include "rtx_options.h"
+#include "rtx/pass/tonemap/tonemapping.h"
 
 namespace dxvk {
 
@@ -66,7 +67,12 @@ namespace dxvk {
     RTX_OPTION("rtx.localtonemap", int, displayMip, 0, "Bottom mip level of tone map pyramid.");
     RTX_OPTION("rtx.localtonemap", bool, boostLocalContrast, false, "Boosts contrast on local features.");
     RTX_OPTION("rtx.localtonemap", bool, useGaussian, true, "Uses gaussian kernel to generate tone map pyramid.");
-    RTX_OPTION("rtx.localtonemap", bool, finalizeWithACES, true, "Applies ACES tone mapping on final result.");
+    RTX_OPTION("rtx.localtonemap", TonemapOperator, tonemapOperator, TonemapOperator::ACES,
+               "Selects the curve for local exposure fusion and the final image. 0: None (measure with ACES), 1: ACES, 2: AgX, 3: GT7.");
+    static void deprecatedFinalizeWithACESOnChange(DxvkDevice* device);
+    RTX_OPTION_ARGS("rtx.localtonemap", bool, finalizeWithACES, true,
+                    "Deprecated. Migrates to rtx.localtonemap.tonemapOperator when absent from the same configuration. False selects None and true selects ACES.",
+                    args.onChangeCallback = &deprecatedFinalizeWithACESOnChange);
     RTX_OPTION("rtx.localtonemap", float, exposure, 0.75, "Exposure factor applied on average exposure.");
     RTX_OPTION("rtx.localtonemap", float, shadows, 2.0, "Shadow area strength. Higher values cause brighter shadows.");
     RTX_OPTION("rtx.localtonemap", float, highlights, 4.0, "Highlight area strength. Higher values cause darker highlight.");

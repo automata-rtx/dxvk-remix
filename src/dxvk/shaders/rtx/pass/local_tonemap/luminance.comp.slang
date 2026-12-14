@@ -20,7 +20,6 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include "rtx/pass/local_tonemap/local_tonemapping.slangh"
-#include "rtx/pass/tonemap/tonemapping.slangh"
 
 layout(binding = LUMINANCE_ORIGINAL)
 Texture2D<vec4> OriginalTexture;
@@ -43,13 +42,13 @@ ConstantBuffer<LuminanceArgs> cb;
 [numthreads(16, 16, 1)]
 void main(uint2 threadId : SV_DispatchThreadID)
 {
-  float avgExposure = getExposure(AutoExposureTexture, cb.enableAutoExposure, cb.exposure);
+  float avgExposure = getExposure(AutoExposureTexture, cb.tone.enableAutoExposure, cb.tone.exposureFactor);
 
-  // Tonemap three syntetic exposures and produce their luminances.
+  // Evaluate all three exposures on the selected curve.
   vec3 inpColor = OriginalTexture[threadId].xyz * avgExposure;
-  float highlights = calcBt709Luminance(linearToGamma(ACESFilm(inpColor * cb.highlights, cb.useLegacyACES)));
-  float midtones   = calcBt709Luminance(linearToGamma(ACESFilm(inpColor                , cb.useLegacyACES)));
-  float shadows    = calcBt709Luminance(linearToGamma(ACESFilm(inpColor * cb.shadows   , cb.useLegacyACES)));
+  float highlights = localTonemapLuminance(inpColor * cb.highlights, cb.tone);
+  float midtones = localTonemapLuminance(inpColor, cb.tone);
+  float shadows = localTonemapLuminance(inpColor * cb.shadows, cb.tone);
   vec3 cols = vec3(highlights, midtones, shadows);
 
   OutLuminanceTexture[threadId] = vec4(cols, 1.0);

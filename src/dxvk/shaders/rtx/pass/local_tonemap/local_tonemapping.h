@@ -23,6 +23,7 @@
 #define LOCAL_TONEMAPPING_H
 
 #include "rtx/utility/shader_types.h"
+#include "rtx/pass/tonemap/tonemapping.h"
 
 #define LUMINANCE_ORIGINAL           0
 #define LUMINANCE_OUTPUT             1
@@ -57,15 +58,12 @@
 
 struct LuminanceArgs
 {
-  float exposure;
+  ToneMappingOperatorArgs tone;
+
   float shadows;
   float highlights;
   uint debugView;
-
-  uint useLegacyACES;
-  uint pad1;
-  uint pad2;
-  uint enableAutoExposure;
+  uint pad;
 };
 
 struct ExposureWeightArgs
@@ -91,15 +89,10 @@ struct BlendLaplacianArgs
 
 struct FinalCombineArgs
 {
-  vec4 mipPixelSize;
+  ToneMappingOperatorArgs tone;
 
-  uvec2 resolution;
-  float exposure;
+  vec2 mipPixelSize;
   uint debugView;
-
-  uint finalizeWithACES;
-  uint enableAutoExposure;
-  uint useLegacyACES;
   uint colorGradingEnabled;
 
   // Color grading (rtx.tonemap.colorBalance, contrast and saturation), as in the global tonemapper.

@@ -1,0 +1,149 @@
+/*
+* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+#include "rtx/pass/tonemap/agx.slangh"
+
+// Port of Polyphony Digital's SDR tone mapper (MIT, copyright 2025 Polyphony Digital Inc.).
+// https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp
+// The operator combines tone-mapped intensity with the original chroma in ICtCp.
+// Both input and output are linear Rec.709.
+float gt7EotfSt2084(float n)
+{
+  n = saturate(n);
+
+  const float np = pow(n, 1.0f / kGt7PqM2);
+  float l = max(np - kGt7PqC1, 0.0f);
+  l = l / (kGt7PqC2 - kGt7PqC3 * np);
+  l = pow(l, 1.0f / kGt7PqM1);
+
+  // Absolute luminance back into the frame buffer scale.
+  return (l * kGt7PqMaxLuminance) / kGt7ReferenceLuminance;
+}
+
+float gt7InverseEotfSt2084(float v)
+{
+  // Frame buffer scale into absolute luminance, then normalise for the ST-2084 curve.
+  const float y = (v * kGt7ReferenceLuminance) / kGt7PqMaxLuminance;
+
+  const float ym = pow(max(y, 0.0f), kGt7PqM1);
+  return exp2(kGt7PqM2 * (log2(kGt7PqC1 + kGt7PqC2 * ym) - log2(1.0f + kGt7PqC3 * ym)));
+}
+
+// ICtCp uses linear Rec.2020 input and output.
+float3 gt7RgbToICtCp(float3 rgb)
+{
+  const float l = (rgb.r * 1688.0f + rgb.g * 2146.0f + rgb.b * 262.0f) / 4096.0f;
+  const float m = (rgb.r * 683.0f + rgb.g * 2951.0f + rgb.b * 462.0f) / 4096.0f;
+  const float s = (rgb.r * 99.0f + rgb.g * 309.0f + rgb.b * 3688.0f) / 4096.0f;
+
+  const float lPQ = gt7InverseEotfSt2084(l);
+  const float mPQ = gt7InverseEotfSt2084(m);
+  const float sPQ = gt7InverseEotfSt2084(s);
+
+  return float3((2048.0f * lPQ + 2048.0f * mPQ) / 4096.0f,
+                (6610.0f * lPQ - 13613.0f * mPQ + 7003.0f * sPQ) / 4096.0f,
+                (17933.0f * lPQ - 17390.0f * mPQ - 543.0f * sPQ) / 4096.0f);
+}
+
+float3 gt7ICtCpToRgb(float3 ictCp)
+{
+  const float l = ictCp.x + 0.00860904f * ictCp.y + 0.11103f * ictCp.z;
+  const float m = ictCp.x - 0.00860904f * ictCp.y - 0.11103f * ictCp.z;
+  const float s = ictCp.x + 0.560031f * ictCp.y - 0.320627f * ictCp.z;
+
+  const float lLin = gt7EotfSt2084(l);
+  const float mLin = gt7EotfSt2084(m);
+  const float sLin = gt7EotfSt2084(s);
+
+  return float3(max(3.43661f * lLin - 2.50645f * mLin + 0.0698454f * sLin, 0.0f),
+                max(-0.79133f * lLin + 1.9836f * mLin - 0.192271f * sLin, 0.0f),
+                max(-0.0259499f * lLin - 0.0989137f * mLin + 1.12486f * sLin, 0.0f));
+}
+
+static const float kGt7CurveMidPoint = 0.538f;
+static const float kGt7CurveToeStrength = 1.280f;
+
+static const float kGt7BlendRatio = 0.6f;
+static const float kGt7FadeStart = 0.98f;
+static const float kGt7FadeEnd = 1.16f;
+
+// Fade the optional boost before the reference highlight desaturation starts.
+static const float kGt7SatBoostKneeStart = 0.70f;
+static const float kGt7SatBoostKneeEnd = 0.85f;
+
+float gt7EvaluateCurve(float x, Gt7Args args)
+{
+  if (x < 0.0f)
+  {
+    return 0.0f;
+  }
+
+  // Note the argument order: the reference's smoothStep(x, edge0, edge1) is HLSL's
+  // smoothstep(edge0, edge1, x).
+  const float weightLinear = smoothstep(0.0f, kGt7CurveMidPoint, x);
+  const float weightToe = 1.0f - weightLinear;
+
+  if (x < kGt7CurveLinearSection * args.peakIntensity)
+  {
+    const float toeMapped = kGt7CurveMidPoint * pow(x / kGt7CurveMidPoint, kGt7CurveToeStrength);
+    return weightToe * toeMapped + weightLinear * x;
+  }
+
+  return args.kA + args.kB * exp(x * args.kC);
+}
+
+float3 gt7ToneMapping(float3 color, Gt7Args args)
+{
+  // Scene referred to GT's frame buffer convention, then to the Rec.2020 primaries it works in.
+  float3 rgb = mul(kAgxLinearSRGBToRec2020, max(color, float3(0.0f)) * args.inputScale);
+
+  const float3 ucs = gt7RgbToICtCp(rgb);
+
+  // Per-channel tone mapping ("skewed" colour).
+  const float3 skewedRgb = float3(gt7EvaluateCurve(rgb.r, args),
+                                  gt7EvaluateCurve(rgb.g, args),
+                                  gt7EvaluateCurve(rgb.b, args));
+
+  const float3 skewedUcs = gt7RgbToICtCp(skewedRgb);
+
+  const float normalizedIntensity = ucs.x / args.targetUcs;
+
+  // chromaCurve(): full chroma until fadeStart, gone by fadeEnd.
+  float chromaScale = 1.0f - smoothstep(kGt7FadeStart, kGt7FadeEnd, normalizedIntensity);
+
+  // A common scale for Ct and Cp preserves the chroma angle.
+  const float boostRolloff = 1.0f - smoothstep(kGt7SatBoostKneeStart, kGt7SatBoostKneeEnd, normalizedIntensity);
+  chromaScale *= 1.0f + (args.saturationBoost - 1.0f) * boostRolloff;
+
+  const float3 scaledUcs = float3(skewedUcs.x,           // intensity from the skewed colour
+                                  ucs.y * chromaScale,   // chroma from the original
+                                  ucs.z * chromaScale);
+
+  const float3 scaledRgb = gt7ICtCpToRgb(scaledUcs);
+
+  // Final blend between the per-channel and UCS-reconstructed results.
+  float3 blended = lerp(skewedRgb, scaledRgb, kGt7BlendRatio);
+  blended = min(blended, float3(args.peakIntensity));
+
+  return max(mul(kAgxRec2020ToLinearSRGB, blended * args.outputScale), float3(0.0f));
+}

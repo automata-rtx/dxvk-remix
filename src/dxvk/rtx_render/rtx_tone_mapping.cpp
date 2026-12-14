@@ -20,6 +20,9 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include "rtx_tone_mapping.h"
+#include "rtx_agx.h"
+#include "rtx_gt7.h"
+#include "dxvk_limits.h"
 #include "rtx_dlss_neural_rendering.h"
 #include "dxvk_device.h"
 #include "dxvk_scoped_annotation.h"
@@ -38,6 +41,8 @@
 #include "rtx/utility/debug_view_indices.h"
 
 static_assert((TONEMAPPING_TONE_CURVE_SAMPLE_COUNT & 1) == 0, "The shader expects a sample count that is a multiple of 2.");
+
+static_assert(sizeof(ToneMappingApplyToneMappingArgs) <= dxvk::MaxPushConstantSize);
 
 namespace dxvk {
   // Defined within an unnamed namespace to ensure unique definition across binary
@@ -131,6 +136,48 @@ namespace dxvk {
     ApplyTonemappingShader::getShader();
   }
 
+  void DxvkToneMapping::migrateFinalizeWithACES(RtxOption<bool>& legacy, RtxOption<TonemapOperator>& selection) {
+    auto migrate = [](const GenericValue& src, GenericValue& dest, bool destHasExistingValue) {
+      if (destHasExistingValue) {
+        return false;
+      }
+
+      dest.i = static_cast<int>(src.b ? TonemapOperator::ACES : TonemapOperator::None);
+      return true;
+    };
+
+    if (legacy.migrateValuesTo(&selection, migrate)) {
+      legacy.clearFromStrongerLayers(RtxOptionLayer::getDefaultLayer());
+    }
+  }
+
+  void DxvkToneMapping::deprecatedFinalizeWithACESOnChange(DxvkDevice*) {
+    migrateFinalizeWithACES(finalizeWithACESObject(), tonemapOperatorObject());
+  }
+
+  ToneMappingOperatorArgs DxvkToneMapping::buildOperatorArgs(TonemapOperator selection, bool enableAutoExposure, float exposureFactor) {
+    ToneMappingOperatorArgs args = {};
+    args.tonemapOperator = selection;
+    args.enableAutoExposure = enableAutoExposure;
+    args.exposureFactor = exposureFactor;
+    args.useLegacyACES = RtxOptions::useLegacyACES();
+    if (selection == TonemapOperator::AgX) {
+      args.agx = AgxSettings::buildArgs();
+    } else if (selection == TonemapOperator::GT7) {
+      args.gt7 = Gt7Settings::buildArgs();
+    }
+    return args;
+  }
+
+  void DxvkToneMapping::showOperatorSettings(RtxOption<TonemapOperator>& selection) {
+    RemixGui::Combo("Tone Mapping Operator", &selection, "None\0ACES\0AgX\0GT7\0");
+    if (selection() == TonemapOperator::AgX) {
+      AgxSettings::showImguiSettings();
+    } else if (selection() == TonemapOperator::GT7) {
+      Gt7Settings::showImguiSettings();
+    }
+  }
+
   void DxvkToneMapping::showImguiSettings() {
 
     RemixGui::DragFloat("Global Exposure", &exposureBiasObject(), 0.01f, -4.f, 4.f);
@@ -138,7 +185,7 @@ namespace dxvk {
     RemixGui::Checkbox("Tonemapping Enabled", &tonemappingEnabledObject());
     if (tonemappingEnabled()) {
       ImGui::Indent();
-      RemixGui::Checkbox("Finalize With ACES", &finalizeWithACESObject());
+      showOperatorSettings(tonemapOperatorObject());
 
       RemixGui::Checkbox("Tuning Mode", &tuningModeObject());
       if (tuningMode()) {
@@ -277,14 +324,11 @@ namespace dxvk {
     ToneMappingApplyToneMappingArgs pushArgs = {};
     pushArgs.toneMappingEnabled = tonemappingEnabled();
     pushArgs.colorGradingEnabled = colorGradingEnabled();
-    pushArgs.enableAutoExposure = autoExposureEnabled;
-    pushArgs.finalizeWithACES = finalizeWithACES();
-    pushArgs.useLegacyACES = RtxOptions::useLegacyACES();
+    pushArgs.tone = buildOperatorArgs(tonemapOperator(), autoExposureEnabled, exp2f(exposureBias() + RtxOptions::calcUserEVBias()));
 
     // Tonemap args
     pushArgs.shadowContrast = shadowContrast();
     pushArgs.shadowContrastEnd = shadowContrastEnd();
-    pushArgs.exposureFactor = exp2f(exposureBias() + RtxOptions::calcUserEVBias()); // ev100
     pushArgs.toneCurveMinStops = toneCurveMinStops();
     pushArgs.toneCurveMaxStops = toneCurveMaxStops();
     pushArgs.debugMode = tuningMode();
@@ -325,14 +369,16 @@ namespace dxvk {
     }
 
     const Resources::Resource& inputColorBuffer = rtOutput.m_finalOutput.resource(Resources::AccessType::Read);
-    if (tonemappingEnabled()) {
+    // GT7 consumes exposed scene values directly. The tuning view still needs the dynamic curve.
+    const bool useDynamicCurve = tonemappingEnabled() && (tonemapOperator() != TonemapOperator::GT7 || tuningMode());
+    if (useDynamicCurve) {
       dispatchHistogram(ctx, exposureView, inputColorBuffer, autoExposureEnabled);
       dispatchToneCurve(ctx);
     }
 
     dispatchApplyToneMapping(ctx, linearSampler, exposureView, inputColorBuffer, rtOutput.m_finalOutput.resource(Resources::AccessType::Write), autoExposureEnabled);
 
-    m_resetState = false;
+    m_resetState = !useDynamicCurve;
   }
 
   void DxvkToneMapping::dispatchFastToneMapping(

@@ -19,7 +19,7 @@
 * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 * DEALINGS IN THE SOFTWARE.
 */
-#include "rtx/pass/tonemap/tonemapping.slangh"
+#include "rtx/pass/tonemap/operators.slangh"
 #include "rtx/utility/math.slangh"
 #include "rtx/utility/color.slangh"
 
@@ -101,20 +101,19 @@ float3 dynamicToneMapper(float3 inputColor)
 
 float3 applyToneMapping(float3 color, uint2 pixelPosition)
 {
-  color *= getExposure(InExposure, cb.enableAutoExposure, cb.exposureFactor);
+  color *= getExposure(InExposure, cb.tone.enableAutoExposure, cb.tone.exposureFactor);
 
-  if (cb.toneMappingEnabled != 0) 
+  if (cb.toneMappingEnabled)
   {
-    if (cb.debugMode == 0) 
+    if (!cb.debugMode)
     {
-      // Normal tone mapping
-      color = dynamicToneMapper(color);
-
-      if (cb.finalizeWithACES)
+      // GT7 is calibrated for scene-referred input before dynamic range compression.
+      if (cb.tone.tonemapOperator != TonemapOperator::GT7)
       {
-        color = ACESFilm(color, cb.useLegacyACES);
+        color = dynamicToneMapper(color);
       }
-    } 
+      color = applyTonemapOperator(color, cb.tone);
+    }
     else
     {
       // Debug mode

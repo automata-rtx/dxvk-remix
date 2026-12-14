@@ -181,6 +181,10 @@ dxvk_src = files([
   'rtx_render/rtx_accel_manager.h',
   'rtx_render/rtx_accumulation.cpp',
   'rtx_render/rtx_accumulation.h',
+  # NV-DXVK start: Add the agx tone mapping operator.
+  'rtx_render/rtx_agx.cpp',
+  'rtx_render/rtx_agx.h',
+  # NV-DXVK end
   'rtx_render/rtx_alpha_blend_dissolve.h',
   'rtx_render/rtx_sparse_rendering.cpp',
   'rtx_render/rtx_sparse_rendering.h',
@@ -254,6 +258,10 @@ dxvk_src = files([
   'rtx_render/rtx_gpu_resident_scene.h',
   'rtx_render/rtx_gpu_resident_scene_nee.h',
   'rtx_render/rtx_graphics_preset.h',
+  # NV-DXVK start: Add the gt7 tone mapping operator.
+  'rtx_render/rtx_gt7.cpp',
+  'rtx_render/rtx_gt7.h',
+  # NV-DXVK end
   'rtx_render/rtx_hashing.cpp',
   'rtx_render/rtx_hashing.h',
   'rtx_render/rtx_hash_collision_detection.cpp',

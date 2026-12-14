@@ -20,7 +20,6 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include "rtx/pass/local_tonemap/local_tonemapping.slangh"
-#include "rtx/pass/tonemap/tonemapping.slangh"
 
 [[vk::binding(FINAL_COMBINE_MIP_ASSEMBLE)]]
 Sampler2D MipAssembleTexture;
@@ -60,7 +59,7 @@ void main(uint2 threadId : SV_DispatchThreadID)
   }
 
   vec2 vUv = (threadId + 0.5) / vec2(width, height);
-  float avgExposure = getExposure(AutoExposureTexture, cb.enableAutoExposure, cb.exposure);
+  float avgExposure = getExposure(AutoExposureTexture, cb.tone.enableAutoExposure, cb.tone.exposureFactor);
   vec4 originalColor = OutputTexture[threadId] * avgExposure;
 
   // Guided upsampling.
@@ -72,8 +71,8 @@ void main(uint2 threadId : SV_DispatchThreadID)
   float ws = 0.0;
   for (int dy = -1; dy <= 1; dy += 1) {
     for (int dx = -1; dx <= 1; dx += 1) {
-        float x = OriginalMipTexture.SampleLevel(vUv + vec2(dx, dy) * cb.mipPixelSize.zw, 0).y;
-        float y = MipAssembleTexture.SampleLevel(vUv + vec2(dx, dy) * cb.mipPixelSize.zw, 0).x;
+        float x = OriginalMipTexture.SampleLevel(vUv + vec2(dx, dy) * cb.mipPixelSize, 0).y;
+        float y = MipAssembleTexture.SampleLevel(vUv + vec2(dx, dy) * cb.mipPixelSize, 0).x;
         float w = exp(-0.5 * float(dx*dx + dy*dy) / (0.7*0.7));
         momentX += x * w;
         momentY += y * w;
@@ -90,21 +89,14 @@ void main(uint2 threadId : SV_DispatchThreadID)
   float B = momentY - A * momentX;
 
 
-  // Apply local exposure adjustment as a crude multiplier on all RGB channels.
-  // This is... generally pretty wrong, but enough for the demo purpose.
-  vec3 texelOriginal = linearToGamma(ACESFilm(originalColor.xyz, cb.useLegacyACES, true));
-  float luminance = calcBt709Luminance(texelOriginal) + 0.00001;
+  float luminance = localTonemapLuminance(originalColor.xyz, cb.tone) + 0.00001;
   float finalMultiplier = max(A * luminance + B, 0.0) / luminance;
   // This is a hack to prevent super dark pixels getting boosted by a lot and showing compression artifacts.
   float lerpToUnityThreshold = 0.007;
   finalMultiplier = luminance > lerpToUnityThreshold ? finalMultiplier :
     mix(1.0, finalMultiplier, (luminance / lerpToUnityThreshold) * (luminance / lerpToUnityThreshold));
 
-  vec3 texelFinal = originalColor.xyz * finalMultiplier;
-  if (cb.finalizeWithACES)
-  {
-    texelFinal = ACESFilm(texelFinal, cb.useLegacyACES);
-  }
+  vec3 texelFinal = applyTonemapOperator(originalColor.xyz * finalMultiplier, cb.tone);
 
   // Color grading after tonemapping, shared with the global tonemapper.
   if (cb.colorGradingEnabled != 0)
