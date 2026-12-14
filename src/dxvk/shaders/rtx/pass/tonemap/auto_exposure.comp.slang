@@ -27,8 +27,8 @@ RWTexture1D<uint> InOutHistogram;
 layout(binding = AUTO_EXPOSURE_EXPOSURE_INPUT_OUTPUT)
 RWTexture1D<float> OutExposure;
 
-layout(binding = AUTO_EXPOSURE_EC_INPUT)
-Sampler1D<float> InExposureCompensation;
+layout(binding = AUTO_EXPOSURE_DEBUG_STATS_OUTPUT)
+RWStructuredBuffer<AutoExposureDebugStats> OutDebugStats;
 
 layout(binding = AUTO_EXPOSURE_DEBUG_VIEW_OUTPUT)
 RWTexture2D<float4> DebugView;
@@ -65,88 +65,154 @@ float computePrefixSum(float val, const uint linearIndex)
   return g_localData[EXPOSURE_HISTOGRAM_SIZE-1];
 }
 
-float getHistogramWeight(uint index) {
-  float weightUV = (index + 0.5) / float(EXPOSURE_HISTOGRAM_SIZE);
-  return InExposureCompensation.SampleLevel(weightUV, 0).r;
+groupshared uint g_firstBin;
+groupshared uint g_lastBin;
+groupshared uint g_currentBin;
+
+float getHistogramWeight(uint index)
+{
+  if (!cb.useExposureCompensation)
+  {
+    return 1.0f;
+  }
+
+  const float position = 4.0f * histogramOffsetToNormalizedEV(float(index) + 0.5f);
+  const uint left = min(uint(position), 3u);
+  const float right = left == 3u ? cb.weightCurveEnd : cb.weightCurve[min(left + 1u, 3u)];
+  return saturate(lerp(cb.weightCurve[left], right, position - float(left)));
+}
+
+float binCenterEV(uint index)
+{
+  return histogramOffsetToNormalizedEV(float(index) + 0.5f) * cb.evRange + cb.evMinValue;
+}
+
+float adaptExposure(float sceneEV, float previousExposure, out float currentEV, out float targetEV)
+{
+  if (cb.averageMode != ExposureAverageMode::Trimmed)
+  {
+    // Keep the original mid-gray calibration and linear adaptation for Mean and Median.
+    const float middleGrey = 0.18f;
+    const float target = middleGrey / max(0.001f, calcEV100Luminance(sceneEV) * (1.0f - middleGrey));
+    const float blend = 1.0f - exp2(-cb.autoExposureSpeed * cb.deltaTimeSeconds);
+    targetEV = sceneEV;
+    currentEV = sceneEV;
+    return cb.resetState ? target : lerp(previousExposure, target, blend);
+  }
+
+  // Upscalers consume a linear multiplier. Recover the adaptation state in stops.
+  const float referenceEV = calcLuminanceEV100(cb.keyValue);
+  currentEV = referenceEV - log2(previousExposure);
+  const float offset = (sceneEV - cb.softLimitCenterEV) / cb.softLimitRangeEV;
+  const float limitedEV = cb.softLimitCenterEV + cb.softLimitRangeEV * tanh(offset);
+  targetEV = lerp(referenceEV, limitedEV, cb.adaptationStrength);
+  const float delta = targetEV - currentEV;
+
+  if (cb.resetState || cb.adaptationStrength == 0.0f ||
+      (cb.cutSnapThresholdEV > 0.0f && abs(delta) > cb.cutSnapThresholdEV))
+  {
+    currentEV = targetEV;
+  }
+  else if (abs(delta) > cb.deadbandEV)
+  {
+    // A brighter scene requires a darker image.
+    const float tau = delta > 0.0f ? cb.tauDarken : cb.tauBrighten;
+    currentEV = lerp(currentEV, targetEV, 1.0f - exp(-cb.deltaTimeSeconds / tau));
+  }
+  else
+  {
+    return previousExposure;
+  }
+
+  return exp2(referenceEV - currentEV);
 }
 
 [shader("compute")]
 [numthreads(EXPOSURE_HISTOGRAM_SIZE, 1, 1)]
-void main(uint2 threadId : SV_DispatchThreadID, uint linearIndex : SV_GroupIndex)
+void main(uint index : SV_GroupIndex)
 {
-  float weight = cb.useExposureCompensation ? getHistogramWeight(linearIndex) : 1.0f;
+  const float weight = getHistogramWeight(index);
+  const float count = float(InOutHistogram[index]) * weight;
+  InOutHistogram[index] = 0;
 
-  float countThisBucket = (float)InOutHistogram[linearIndex] * weight;
-  float totalWeight = computePrefixSum(countThisBucket, linearIndex);
-
-  float adaptedCountThisBucket = countThisBucket;
-  if (cb.averageMode == 0) // mean
+  if (index == 0)
   {
-    adaptedCountThisBucket *= linearIndex; // factor in the index so we can compute the mean bucket quickly
+    g_firstBin = EXPOSURE_HISTOGRAM_SIZE;
+    g_lastBin = 0;
+    g_currentBin = EXPOSURE_HISTOGRAM_SIZE;
   }
 
-  // Populate the g_localData with   
-  const float weightedSum = computePrefixSum(adaptedCountThisBucket, linearIndex);
+  // Exclude the black bin from both the CDF and its normalization.
+  const float total = computePrefixSum(index == 0 ? 0.0f : count, index);
+  const float begin = g_localData[max(1u, index) - 1u];
+  const float end = g_localData[index];
+  const float low = total * cb.lowPercentile;
+  const float high = total * cb.highPercentile;
 
-  float normalizedEV = 0;
-  if (linearIndex == 0) 
+  // Include the fraction of each bin inside the percentile window.
+  float take = max(0.0f, min(end, high) - max(begin, low));
+  float retained = high - low;
+  if (cb.averageMode == ExposureAverageMode::Median)
   {
+    const float halfway = total * 0.5f;
+    take = begin <= halfway && end > halfway ? 1.0f : 0.0f;
+    retained = 1.0f;
+  }
 
-    uint discardSampleCount = countThisBucket; // discarded (e.g. black) pixel count, since this is the 0th bucket
+  if ((cb.writeDebugStats || cb.debugMode) && take > 0.0f)
+  {
+    InterlockedMin(g_firstBin, index);
+    InterlockedMax(g_lastBin, index);
+  }
 
-    float weightedAverage;
+  const float weightedSum = computePrefixSum(take * binCenterEV(index), index);
+  if (index == 0)
+  {
+    const float previous = OutExposure[0];
+    AutoExposureDebugStats stats = (AutoExposureDebugStats)0;
+    stats.exposure = previous;
 
-    if (cb.averageMode == 1) 
+    // On a black frame or a zero-weight curve there is no new target.
+    if (total > 0.0f && retained > 0.0f)
     {
-      float median = (weightedSum - discardSampleCount) / 2.f;
-      weightedAverage = 0.5f; // Start with the first bucket center
-
-      for (uint i=1 ; i<EXPOSURE_HISTOGRAM_SIZE ; i++) 
+      stats.sceneEV = weightedSum / retained;
+      stats.exposure = adaptExposure(stats.sceneEV, previous, stats.currentEV, stats.targetEV);
+      OutExposure[0] = stats.exposure;
+      stats.valid = 1;
+      if (cb.debugMode)
       {
-        if (g_localData[i] > median)
-        {
-          break;
-        }
-        
-        weightedAverage = i + 0.5f; // +0.5 as we want the center of the bucket
+        g_currentBin = uint(normalizedEVToHistogramOffset((stats.currentEV - cb.evMinValue) / cb.evRange));
       }
     }
-    else 
+    else if (cb.averageMode == ExposureAverageMode::Trimmed && cb.adaptationStrength == 0.0f)
     {
-      // Weight our sum by the number of pixels (account for the almost black pixels in bucket[0] - which shouldnt contribute to the average)
-      weightedAverage = weightedSum / totalWeight;
+      OutExposure[0] = 1.0f;
     }
 
-    // Undo histogram transform
-    normalizedEV = histogramOffsetToNormalizedEV(weightedAverage);
-
-    const float currentEV100 = normalizedEV * cb.evRange + cb.evMinValue;
-    
-    const float currentLum = calcEV100Luminance(currentEV100);
-
-    // Map average luminance to middle grey
-    const float middleGrey = 0.18f;
-
-    const float currentExposure = middleGrey / max(0.001f, currentLum * (1.0 - middleGrey));
-
-    // Smooth out large exposure swings over time
-    const float previousExposure = OutExposure[0];
-    const float adaptedExposure = previousExposure + (currentExposure - previousExposure) * (1.f - exp2(-cb.autoExposureSpeed));
-
-    OutExposure[0] = adaptedExposure;
+    if (cb.writeDebugStats)
+    {
+      if (stats.valid)
+      {
+        stats.trimmedFraction = retained / total;
+        stats.loPercentileEV = binCenterEV(g_firstBin);
+        stats.hiPercentileEV = binCenterEV(g_lastBin);
+      }
+      OutDebugStats[0] = stats;
+    }
   }
-  
+
   if (cb.debugMode)
   {
-    DebugView[uint2(linearIndex, 0)] = vec4(float(countThisBucket) / 10000, 0, weight, 1.0);
-    if (linearIndex == 0) 
+    GroupMemoryBarrierWithGroupSync();
+    uint width;
+    uint height;
+    DebugView.GetDimensions(width, height);
+    if (index < width && height)
     {
-      // Remap exposure to bucket (1, size-1)
-      int avgIdx = uint(normalizedEVToHistogramOffset(normalizedEV));
-      DebugView[uint2(avgIdx, 0)] = float4(0,1,weight,1);
+      const float bar = count / (10000.0f * float(cb.weightScale));
+      const bool edge = cb.averageMode == ExposureAverageMode::Trimmed && g_lastBin && (index == g_firstBin || index == g_lastBin);
+      const float blue = cb.useExposureCompensation ? weight : (edge ? 1.0f : 0.0f);
+      DebugView[uint2(index, 0)] = float4(bar, index == g_currentBin ? 1.0f : 0.0f, blue, 1.0f);
     }
   }
-  
-  // Reset the histogram
-  InOutHistogram[linearIndex] = 0;
 }

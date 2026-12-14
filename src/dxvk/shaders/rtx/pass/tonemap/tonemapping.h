@@ -28,7 +28,7 @@
 #define AUTO_EXPOSURE_EXPOSURE_INPUT_OUTPUT               1
 #define AUTO_EXPOSURE_COLOR_INPUT                         2
 #define AUTO_EXPOSURE_DEBUG_VIEW_OUTPUT                   3
-#define AUTO_EXPOSURE_EC_INPUT                            4
+#define AUTO_EXPOSURE_DEBUG_STATS_OUTPUT                  4
 
 #define TONEMAPPING_HISTOGRAM_COLOR_INPUT                 0
 #define TONEMAPPING_HISTOGRAM_HISTOGRAM_INPUT_OUTPUT      1
@@ -46,6 +46,17 @@
 
 #define EXPOSURE_HISTOGRAM_SIZE                           256
 
+// Reserve bin zero for black. Fixed-point weights keep a full 8K frame in a uint32.
+#define EXPOSURE_HISTOGRAM_MIN_EV100                      (-12.0f)
+#define EXPOSURE_HISTOGRAM_MAX_EV100                      (14.0f)
+#define EXPOSURE_HISTOGRAM_WEIGHT_SCALE                   64
+
+enum class ExposureAverageMode : uint32_t {
+  Mean = 0,
+  Median = 1,
+  Trimmed = 2,
+};
+
 // Constants
 
 static const uint32_t ditherModeNone = 0;
@@ -55,20 +66,51 @@ static const uint32_t ditherModeSpatialTemporal = 2;
 // Constant buffers
 
 struct ToneMappingAutoExposureArgs {
-  uint numPixels;
-  float autoExposureSpeed;
-  float evMinValue;
-  float evRange;
+  vec4 weightCurve;
+
+  uint weightScale;
+  float deltaTimeSeconds;
+  float evMinValue;               // Histogram floor, EV100. See EXPOSURE_HISTOGRAM_MIN_EV100.
+  float evRange;                  // Histogram span, EV100.
 
   uint debugMode;
   uint enableCenterMetering;
   float centerMeteringSize;
-  uint averageMode; // 0 = Mean, 1 = Median
+  uint resetState;                // Snap instead of easing this frame (first frame, resolution change, camera cut).
 
+  float lowPercentile;            // Fraction of the CDF trimmed off the dark end.
+  float highPercentile;           // Upper edge of the CDF window. Always > lowPercentile.
+  float keyValue;                 // Target mid grey.
+  float adaptationStrength;       // Blends between fixed and metered exposure.
+
+  float tauBrighten;              // Seconds. Applies when the image has to brighten (slow direction).
+  float tauDarken;                // Seconds. Applies when the image has to darken (fast direction).
+  float softLimitCenterEV;
+  float softLimitRangeEV;
+
+  float deadbandEV;               // Hold exposure while the error stays within the deadband.
+  float cutSnapThresholdEV;       // Above this single-frame jump, snap. 0 disables.
+  uint writeDebugStats;
   uint useExposureCompensation;
-  uint pad0;
-  uint pad1;
+
+  ExposureAverageMode averageMode;
+  float autoExposureSpeed;
+  float weightCurveEnd;
   uint pad2;
+};
+
+// Read back to the CPU for the auto exposure debug readout. Written by thread 0 of the
+// reduction pass only when requested, so the copy stays off the hot path when the UI is closed.
+struct AutoExposureDebugStats {
+  float currentEV;                // Post-adaptation metered scene EV100 currently in force.
+  float targetEV;                 // Where adaptation is heading, after strength blend and soft limit.
+  float sceneEV;                  // Raw trimmed metering result, before the strength blend.
+  float trimmedFraction;          // Share of the histogram that landed inside the percentile window.
+
+  float loPercentileEV;           // EV100 of the first bin inside the window.
+  float hiPercentileEV;           // EV100 of the last bin inside the window.
+  float exposure;                 // The linear multiplier actually written to the exposure texture.
+  uint valid;
 };
 
 struct ToneMappingHistogramArgs {

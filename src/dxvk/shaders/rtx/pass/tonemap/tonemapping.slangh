@@ -67,13 +67,14 @@ float3 sanitizeRadiance(float3 radiance)
 
 float normalizedEVToHistogramOffset(float normalizedEV)
 {
-  // Remap exposure to bucket (1, size-1)
-  return (saturate(normalizedEV) * float(EXPOSURE_HISTOGRAM_SIZE - 2)) + 1;
+  // Bin zero holds black, leaving equally spaced bins for metered exposure.
+  const float binCount = float(EXPOSURE_HISTOGRAM_SIZE - 1);
+  return min(1.0f + saturate(normalizedEV) * binCount, binCount);
 }
 
 float histogramOffsetToNormalizedEV(float offset)
 {
-  return saturate((offset - 1) / float(EXPOSURE_HISTOGRAM_SIZE - 2));
+  return saturate((offset - 1.0f) / float(EXPOSURE_HISTOGRAM_SIZE - 1));
 }
 
 // Approximation of ACES

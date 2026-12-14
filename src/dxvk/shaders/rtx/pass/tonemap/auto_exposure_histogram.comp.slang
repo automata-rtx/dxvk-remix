@@ -38,7 +38,7 @@ uint inputToHistogramBucket(const float3 inputColor)
 
   // Count nearly black pixels in the 0th bucket
   const float kEpsilon = 0.00001f;
-  if (inputLuminance < kEpsilon)
+  if (!isValidValue(inputLuminance) || inputLuminance < kEpsilon)
   {
     return 0;
   }
@@ -77,17 +77,21 @@ void main(uint2 threadId : SV_DispatchThreadID, uint linearIndex : SV_GroupIndex
   {
     const float3 inputColor = InColorBuffer[threadId].xyz;
 
-    const float3 weightedColor = inputColor * centerMeteringWeight(float2(threadId)/dimensions, (float)dimensions.x/dimensions.y);
+    const float2 uv = (float2(threadId) + 0.5f) / float2(dimensions);
+    const float weight = centerMeteringWeight(uv, float(dimensions.x) / float(dimensions.y));
+    const uint count = uint(weight * float(cb.weightScale) + 0.5f);
 
-    const uint bucketIdx = inputToHistogramBucket(weightedColor);
-    
-    InterlockedAdd(g_localData[bucketIdx], 1);
+    // Weight the sample count so off-center pixels keep their original luminance.
+    if (count)
+    {
+      InterlockedAdd(g_localData[inputToHistogramBucket(inputColor)], count);
+    }
   }
 
   GroupMemoryBarrierWithGroupSync();
 
   uint localBinValue = g_localData[linearIndex];
-  if (localBinValue != 0)
+  if (localBinValue)
   {
     InterlockedAdd(OutHistogram[linearIndex], localBinValue);
   }
