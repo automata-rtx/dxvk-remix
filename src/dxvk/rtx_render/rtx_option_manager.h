@@ -218,3 +218,8 @@ namespace dxvk {
 
 // Export function for unit testing
 extern "C" REMIXAPI bool writeMarkdownDocumentation(const char* outputMarkdownFilePath);
+
+// Optional in-process export, independent of the versioned Remix API table.
+// Returns the required size including NUL, or zero for an unknown key.
+// Null and undersized buffers are left untouched.
+extern "C" __declspec(dllexport) uint32_t getRtxOptionValue(const char* key, char* outValue, uint32_t valueSize);

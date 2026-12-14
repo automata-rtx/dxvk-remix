@@ -1711,10 +1711,30 @@ namespace rtx_option_test {
     TestOptions::testVector2i.setDeferred(Vector2i(111, 222), writeLayer);
     RtxOptionManager::applyPendingValues(nullptr, false);
     
+    const char* key = "rtx.test.testInt";
+    char value[6] = "guard";
+    TEST_ASSERT(getRtxOptionValue(nullptr, value, sizeof(value)) == 0, "Null key");
+    TEST_ASSERT(getRtxOptionValue("rtx.test.unknown", value, sizeof(value)) == 0, "Unknown key");
+    TEST_ASSERT(getRtxOptionValue(key, nullptr, 0) == sizeof(value), "Include the terminator");
+    TEST_ASSERT(getRtxOptionValue(key, value, 5) == sizeof(value) && std::string(value) == "guard", "No partial writes");
+    TEST_ASSERT(getRtxOptionValue(key, value, sizeof(value)) == sizeof(value) && std::string(value) == "77777", "Resolved layer value");
+
     // Write layer's options to Config, then serialize to file
     Config writeConfig;
     RtxOptionManager::writeOptions(writeConfig, writeLayer, false);
+    writeConfig.setOption("excluded", 42);
     Config::serializeCustomConfig(writeConfig, tempConfigPath, "rtx.");
+    {
+      std::ifstream file(tempConfigPath);
+      std::string previous;
+      std::string line;
+      while (std::getline(file, line)) {
+        const auto name = line.substr(0, line.find(" = "));
+        TEST_ASSERT(name.find("rtx.") != std::string::npos && previous < name, "Filtered keys in lexical order");
+        previous = name;
+      }
+      TEST_ASSERT(!previous.empty(), "Expected serialized options");
+    }
     
     // Release the write layer - options should return to defaults
     RtxOptionManager::releaseLayer(writeLayer);

@@ -20,6 +20,7 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include <array>
+#include <vector>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -1494,10 +1495,17 @@ namespace dxvk {
 
     Logger::info(str::format("Serializing config file: ", filePath));
 
-    for (const auto& line : config.m_options) {
-      // Write if no filter specified, or if key matches the filter
-      if (filterStr.empty() || line.first.find(filterStr) != std::string::npos)
-        stream << line.first << " = " << line.second << std::endl;
+    std::vector<const OptionMap::value_type*> entries;
+    entries.reserve(config.m_options.size());
+    for (const auto& entry : config.m_options) {
+      if (filterStr.empty() || entry.first.find(filterStr) != std::string::npos) {
+        entries.push_back(&entry);
+      }
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+    for (const auto* entry : entries) {
+      stream << entry->first << " = " << entry->second << '\n';
     }
   }
 
