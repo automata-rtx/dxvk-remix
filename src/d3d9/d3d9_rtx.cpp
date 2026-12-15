@@ -15,6 +15,9 @@
 #include "d3d9_rtx_texture_factor_fade.h"
 #include "d3d9_texture.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
+#ifdef RTX_DRAW_DIAGNOSTICS
+#include "d3d9_draw_diagnostics.h"
+#endif
 
 #include <atomic>
 #include <cassert>
@@ -293,6 +296,9 @@ namespace dxvk {
   bool D3D9Rtx::validateVertexRange(const VertexContext vertexContext[caps::MaxStreams], int64_t firstVertex, uint32_t vertexCount) {
     if (firstVertex < std::numeric_limits<int32_t>::min() || firstVertex > std::numeric_limits<int32_t>::max()) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall for ray tracing, the first vertex index does not fit in 32 bits."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "first_vertex_overflow";
+#endif
       return false;
     }
 
@@ -315,6 +321,9 @@ namespace dxvk {
       const uint64_t size = uint64_t(ctx.stride) * vertexCount;
       if (start < 0 || size > ctx.mappedSlice.length || uint64_t(start) > ctx.mappedSlice.length - size) {
         ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall for ray tracing, the vertex range exceeds a bound vertex buffer."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "vertex_buffer_range";
+#endif
         return false;
       }
       isRangeBounded |= ctx.stride > 0;
@@ -323,6 +332,9 @@ namespace dxvk {
     // Without a checked stream that has a stride, nothing limits the vertex count or the allocations sized by it.
     if (!isRangeBounded) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall for ray tracing, no bound vertex stream with a stride limits the vertex range."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "unbounded_vertex_range";
+#endif
       return false;
     }
     return true;
@@ -463,6 +475,9 @@ namespace dxvk {
   D3D9Rtx::DrawCallType D3D9Rtx::makeDrawCallType(const DrawContext& drawContext) {
     // Track the drawcall index so we can use it in rtx_context
     m_activeDrawCallState.drawCallID = m_drawCallID++;
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::current.rtxDraw = m_activeDrawCallState.drawCallID;
+#endif
     m_activeDrawCallState.isDrawingToRaytracedRenderTarget = false;
     // NV-DXVK start: Reset the categorized camera resource for each draw.
     m_activeDrawCallState.setRaytracedRenderTarget(nullptr);
@@ -470,6 +485,9 @@ namespace dxvk {
 
     if (m_drawCallID < (uint32_t)RtxOptions::drawCallRange().x ||
         m_drawCallID > (uint32_t)RtxOptions::drawCallRange().y) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "draw_range";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
@@ -489,37 +507,58 @@ namespace dxvk {
 
     if (m_parent->UseProgrammableVS() && !useVertexCapture()) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipping draw call with shader usage as vertex capture is not enabled."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "vertex_capture_disabled";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
     if (drawContext.PrimitiveCount == 0) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall, primitive count was 0."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "zero_primitives";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
     // Only certain draw calls are worth raytracing
     if (!isPrimitiveSupported(drawContext.PrimitiveType)) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Trying to raytrace an unsupported primitive topology [", drawContext.PrimitiveType, "]. Ignoring.")));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "unsupported_topology";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
     if (!RtxOptions::enableAlphaTest() && m_parent->IsAlphaTestEnabled()) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Raytracing an alpha-tested draw call when alpha-tested objects disabled in RT. Ignoring.")));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "alpha_test_disabled";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
     if (!RtxOptions::enableAlphaBlend() && d3d9State().renderStates[D3DRS_ALPHABLENDENABLE]) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Raytracing an alpha-blended draw call when alpha-blended objects disabled in RT. Ignoring.")));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "alpha_blend_disabled";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
     
     if (m_activeOcclusionQueries > 0) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Trying to raytrace an occlusion query. Ignoring.")));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "occlusion_query";
+#endif
       return { RtxGeometryStatus::Rasterized, false };
     }
 
     if (d3d9State().renderTargets[kRenderTargetIndex] == nullptr) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped drawcall, as no color render target bound."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "missing_render_target";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
@@ -527,6 +566,9 @@ namespace dxvk {
       D3D9CommonTexture* rtTexture = GetCommonTexture(d3d9State().renderTargets[kRenderTargetIndex]->GetBaseTexture());
       if (rtTexture != nullptr && rtTexture->GetImage() == nullptr) {
         ONCE(Logger::info("[RTX-Compatibility-Info] Skipped drawcall, render target has no GPU image (possibly a depth-only pass)."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "missing_target_image";
+#endif
         return { RtxGeometryStatus::Ignored, false };
       }
     }
@@ -534,6 +576,9 @@ namespace dxvk {
     constexpr DWORD rgbWriteMask = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE;
     if ((d3d9State().renderStates[ColorWriteIndex(kRenderTargetIndex)] & rgbWriteMask) != rgbWriteMask) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped drawcall, colour write disabled."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "rgb_write_mask";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
@@ -550,6 +595,9 @@ namespace dxvk {
       if (rtExt.width == rtExt.height && rtExt.width < m_activePresentParams->BackBufferWidth / 4 &&
           Resources::getFormatCompatibilityCategory(d3d9State().renderTargets[kRenderTargetIndex]->GetImageView(false)->imageInfo().format) == RtxTextureFormatCompatibilityCategory::InvalidFormatCompatibilityCategory) {
         ONCE(Logger::info("[RTX-Compatibility-Info] Skipped shadow mask drawcall."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "shadow_mask";
+#endif
         return { RtxGeometryStatus::Ignored, false };
       }
     }
@@ -562,6 +610,9 @@ namespace dxvk {
       D3D9CommonTexture* texture = GetCommonTexture(d3d9State().renderTargets[kRenderTargetIndex]->GetBaseTexture());
       if (texture && texture->GetImage() != nullptr && lookupHash(RtxOptions::raytracedRenderTargetTextures(), texture->GetImage()->getDescriptorHash())) {
         m_activeDrawCallState.isDrawingToRaytracedRenderTarget = true;
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "raytraced_render_target";
+#endif
         return { RtxGeometryStatus::RayTraced, false };
       }
     }
@@ -572,6 +623,9 @@ namespace dxvk {
 
       if (!isPrimary) {
         ONCE(Logger::info("[RTX-Compatibility-Info] Found a draw call to a non-primary, non-raytraced render target. Falling back to rasterization"));
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "non_primary_target";
+#endif
         return { RtxGeometryStatus::Rasterized, false };
       }
     }
@@ -584,6 +638,9 @@ namespace dxvk {
          d3d9State().renderStates[D3DRS_STENCILZFAIL] == D3DSTENCILOP_DECRSAT || d3d9State().renderStates[D3DRS_STENCILZFAIL] == D3DSTENCILOP_INCRSAT) &&
         d3d9State().renderStates[D3DRS_ZWRITEENABLE] == FALSE) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped stencil shadow drawcall."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "stencil_shadow";
+#endif
       return { RtxGeometryStatus::Ignored, false };
     }
 
@@ -599,14 +656,23 @@ namespace dxvk {
     if (d3d9State().vertexDecl != nullptr) {
       if (d3d9State().vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT)) {
         if (preTransformedVerticesIsUI()) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+          drawDiagnostics::current.pReason = "pretransformed_ui";
+#endif
           return { RtxGeometryStatus::Rasterized, true };
         } else {
           ONCE(Logger::info("[RTX-Compatibility-Info] Skipped drawcall, using pre-transformed vertices which isn't currently supported."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+          drawDiagnostics::current.pReason = "pretransformed_vertices";
+#endif
           return { RtxGeometryStatus::Rasterized, false };
         }
       }
     }
 
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::current.pReason = "geometry";
+#endif
     return { RtxGeometryStatus::RayTraced, false };
   }
 
@@ -635,11 +701,17 @@ namespace dxvk {
       const bool isOrthographic = (d3d9State().transforms[GetTransformIndex(D3DTS_PROJECTION)][3][3] == 1.0f);
       const bool zWriteEnabled = d3d9State().renderStates[D3DRS_ZWRITEENABLE];
       if (isOrthographic && !zWriteEnabled) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "orthographic_ui";
+#endif
         return true;
       }
     }
 
     // Check if UI texture bound
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::current.pReason = "ui_texture";
+#endif
     return checkBoundTextureCategory(RtxOptions::uiTextures());
   }
 
@@ -658,6 +730,10 @@ namespace dxvk {
         }
       }
       if (!isRaytracedRenderTarget) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pDisposition = "post_injection";
+        drawDiagnostics::current.pReason = "already_injected";
+#endif
         return RtxOptions::skipDrawCallsPostRTXInjection()
                ? PrepareDrawFlag::Ignore
                : PrepareDrawFlag::PreserveDrawCallAndItsState;
@@ -676,6 +752,9 @@ namespace dxvk {
     }
 
     if (triggerRtxInjection) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pDisposition = "ui_trigger";
+#endif
       // Bind all resources required for this drawcall to context first (i.e. render targets)
       m_parent->PrepareDraw(drawContext.PrimitiveType);
 
@@ -710,6 +789,9 @@ namespace dxvk {
       const size_t indexStride = (indexContext.indexType == VK_INDEX_TYPE_UINT16) ? 2 : 4;
       if ((size_t(drawContext.StartIndex) + geoData.indexCount) * indexStride > indexContext.indexBuffer.length) {
         ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall for ray tracing, the index range exceeds the bound index buffer."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "index_buffer_range";
+#endif
         return PrepareDrawFlag::PreserveDrawCallAndItsState;
       }
 
@@ -721,6 +803,9 @@ namespace dxvk {
       // Unlikely, but invalid
       if (maxIndex == minIndex) {
         ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall, no triangles detected in index buffer."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "degenerate_indices";
+#endif
         return prepareFlagsForIgnoredDraws;
       }
 
@@ -729,9 +814,15 @@ namespace dxvk {
     } else {
       geoData.vertexCount = GetVertexCount(drawContext.PrimitiveType, drawContext.PrimitiveCount);
     }
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::current.vertexCount = geoData.vertexCount;
+#endif
 
     if (geoData.vertexCount == 0) {
       ONCE(Logger::info("[RTX-Compatibility-Info] Skipped invalid drawcall, no vertices detected."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "zero_vertices";
+#endif
       return prepareFlagsForIgnoredDraws;
     }
 
@@ -829,6 +920,9 @@ namespace dxvk {
     // Ignore sky draw calls that are being drawn to a Raytraced Render Target
     // Raytraced Render Target scenes just use the same sky as the main scene, no need to duplicate them
     if (m_activeDrawCallState.isDrawingToRaytracedRenderTarget && m_activeDrawCallState.categories.test(InstanceCategories::Sky)) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = "render_target_sky";
+#endif
       return prepareFlagsForIgnoredDraws;
     }
 
@@ -1214,6 +1308,9 @@ namespace dxvk {
         // So we don't use it to check valid drawcall or not here.
         if (pTexInfo->GetImage()->getHash() == kEmptyHash) {
           ONCE(Logger::info("[RTX-Compatibility-Info] Texture 0 without valid hash detected, skipping drawcall."));
+#ifdef RTX_DRAW_DIAGNOSTICS
+          drawDiagnostics::current.pReason = "missing_texture_hash";
+#endif
           return false;
         }
 
@@ -1242,6 +1339,11 @@ namespace dxvk {
 
       auto shaderSampler = RemapStateSamplerShader(stage);
       m_activeDrawCallState.materialData.colorTextureSlot[textureID] = computeResourceSlotId(shaderSampler.first, DxsoBindingType::Image, uint32_t(shaderSampler.second));
+#ifdef RTX_DRAW_DIAGNOSTICS
+      static_assert(LegacyMaterialData::kMaxSupportedTextures <= caps::TextureStageCount);
+      drawDiagnostics::current.textures[textureID] = { stage, m_activeDrawCallState.materialData.colorTextures[textureID].getImageHash() };
+      drawDiagnostics::current.textureCount = textureID + 1;
+#endif
 
       ++textureID;
     }
@@ -1270,6 +1372,9 @@ namespace dxvk {
       
       // Check if an ignore texture is bound
       if (m_activeDrawCallState.getCategoryFlags().test(InstanceCategories::Ignore)) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+        drawDiagnostics::current.pReason = "ignored_texture";
+#endif
         return false;
       }
 
@@ -1302,6 +1407,9 @@ namespace dxvk {
 
   PrepareDrawFlags D3D9Rtx::PrepareDrawGeometryForRT(const bool indexed, const DrawContext& context) {
     if (!RtxOptions::enableRaytracing() || !m_enableDrawCallConversion) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = m_enableDrawCallConversion ? "raytracing_disabled" : "conversion_disabled";
+#endif
       return PrepareDrawFlag::PreserveDrawCallAndItsState;
     }
 
@@ -1351,6 +1459,9 @@ namespace dxvk {
                                                        const uint32_t vertexStride,
                                                        const DrawContext& drawContext) {
     if (!RtxOptions::enableRaytracing() || !m_enableDrawCallConversion) {
+#ifdef RTX_DRAW_DIAGNOSTICS
+      drawDiagnostics::current.pReason = m_enableDrawCallConversion ? "raytracing_disabled" : "conversion_disabled";
+#endif
       return PrepareDrawFlag::PreserveDrawCallAndItsState;
     }
 
@@ -1421,6 +1532,9 @@ namespace dxvk {
 
     // Reset for the next frame
     m_rtxInjectTriggered = false;
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::endFrame(*this);
+#endif
     m_drawCallID = 0;
     m_seenCameraPositionsPrev = std::move(m_seenCameraPositions);
 

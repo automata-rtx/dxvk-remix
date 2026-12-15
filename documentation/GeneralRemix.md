@@ -4,6 +4,10 @@ This guide covers the general-purpose changes on `codex/remix-general`. For an u
 
 The first integration uses Remix API 0.7.1. Use matching public headers and runtime binaries. The bridge, DLSS preset selection, experimental GPU-resident scene and API table follow upstream.
 
+## D3D9 automation
+
+[Per-draw diagnostics](DrawDiagnostics.md) covers the optional test DLL, JSONL format and automated checks. Keep the default build free of tracing. When merging, review the four draw entry points, both preparation paths and the frame boundary together.
+
 ## Exposure and tone mapping
 
 The default exposure mode remains Median. Center weighting changes the number of votes a pixel contributes. It leaves the pixel's luminance unchanged. All modes exclude black from the metered population and receive camera cuts on the ordinary and DLSS Neural Rendering paths. With no usable sample, exposure holds its last value unless Trimmed mode has zero adaptation strength, which forces 1×.

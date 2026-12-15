@@ -93,6 +93,12 @@ d3d9_src = [
 
 remix_with_shim = get_option('remix_with_shim')
 
+d3d9_impl_args = ['/DREMIX_LIBRARY_EXPORTS=1']
+if get_option('enable_draw_diagnostics')
+  d3d9_src += ['d3d9_draw_diagnostics.cpp', 'd3d9_draw_diagnostics.h', 'd3d9_draw_record.h']
+  d3d9_impl_args += ['-DRTX_DRAW_DIAGNOSTICS']
+endif
+
 d3d9_arch_str = ''
 
 if remix_with_shim
@@ -110,7 +116,7 @@ d3d9_impl_dll = shared_library('d3d9' + d3d9_arch_str, d3d9_src, dxvk_version, g
   objects             : not dxvk_is_msvc ? 'd3d9' + def_spec_ext : [],
   vs_module_defs      : 'd3d9'+def_spec_ext,
   override_options    : ['cpp_std='+dxvk_cpp_std],
-  cpp_args            : ['/DREMIX_LIBRARY_EXPORTS=1'],
+  cpp_args            : d3d9_impl_args,
   cpp_pch             : ['pch/d3d9.pch.h'],
   install: true
   )
