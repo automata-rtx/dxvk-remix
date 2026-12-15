@@ -23,6 +23,8 @@
 #include <exception>
 #include <iostream>
 
+#include "../../../src/dxvk/dxvk_device.h"
+#include "../../../src/dxvk/rtx_render/rtx_instance_manager.h"
 #include "../../../src/dxvk/rtx_render/rtx_option_manager.h"
 #include "../../../src/dxvk/rtx_render/rtx_resources.h"
 #include "../../test_utils.h"
@@ -35,6 +37,31 @@ namespace dxvk {
       if (!condition) {
         throw DxvkError(message);
       }
+    }
+
+    void testBlendCullingOptIn() {
+      auto makeShell = [](uint64_t positions, VkCullModeFlags cull) {
+        DrawCallState draw;
+        draw.modifyMaterialData().blendMode.enableBlending = true;
+        auto& geometry = draw.modifyGeometryData();
+        geometry.hashes[HashComponents::VertexPosition] = positions;
+        geometry.cullMode = cull;
+        draw.setupCategoriesForGeometry();
+        return draw;
+      };
+      const auto original = makeShell(1, VK_CULL_MODE_BACK_BIT);
+      require(!original.getGeometryData().forceCullBit, "Blending stays two-sided by default.");
+      auto& option = InstanceManager::preserveBlendCullingGeometriesObject();
+      const auto hash = original.getHash(RtxOptions::geometryAssetHashRule());
+      const auto* layer = RtxOptionLayer::getDerivedLayer();
+      option.addHash(hash, layer);
+      RtxOptionManager::applyPendingValues(nullptr, false);
+      require(makeShell(1, VK_CULL_MODE_BACK_BIT).getGeometryData().forceCullBit, "Tagged shell must retain culling.");
+      require(!makeShell(2, VK_CULL_MODE_BACK_BIT).getGeometryData().forceCullBit, "Unrelated shell must stay two-sided.");
+      require(!makeShell(1, VK_CULL_MODE_NONE).getGeometryData().forceCullBit, "Respect an explicitly two-sided draw.");
+      option.removeHash(hash, layer);
+      RtxOptionManager::applyPendingValues(nullptr, false);
+      require(!makeShell(1, VK_CULL_MODE_BACK_BIT).getGeometryData().forceCullBit, "Removing a tag must restore defaults.");
     }
 
     void testAovRequestsPreserveUserOptions() {
@@ -79,6 +106,7 @@ int main() {
     dxvk::RtxOptionImpl::setInitialized(true);
     dxvk::RtxOptionManager::markOptionsWithCallbacksDirty();
     dxvk::RtxOptionManager::applyPendingValues(nullptr, true);
+    dxvk::testBlendCullingOptIn();
     dxvk::testAovRequestsPreserveUserOptions();
   } catch (const dxvk::DxvkError& error) {
     std::cerr << "TEST FAILED: " << error.message() << std::endl;

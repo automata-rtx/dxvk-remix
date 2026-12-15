@@ -8,6 +8,12 @@ The first integration uses Remix API 0.7.1. Use matching public headers and runt
 
 [Per-draw diagnostics](DrawDiagnostics.md) covers the optional test DLL, JSONL format and automated checks. Keep the default build free of tracing. When merging, review the four draw entry points, both preparation paths and the frame boundary together.
 
+## One-sided blended geometry
+
+Remix usually makes blended surfaces two-sided. When a game layers inside and outside faces at the same depth, the wrong side can cover the intended effect. Add verified geometry asset hashes to `rtx.preserveBlendCullingGeometries` in `rtx.conf`. The default set is empty. Use the combined asset hash reported as `hashInfo.meshHash` for the original draw. A texture hash alone cannot identify an untextured inner shell.
+
+For merges, check `DrawCallState::setupCategoriesForGeometry` and `determineInstanceFlags` together. The former sets the original geometry's `forceCullBit`. The latter preserves the application's cull mode and winding. Explicit two-sided draws, global culling disablement and hair-card exceptions still win. Replacement geometry has its own cull policy. Compare the same view with the tag absent and present. Check that only the intended instance loses the Vulkan triangle-facing cull-disable flag and the mesh remains visible from its intended side.
+
 ## Sky tuning
 
 In **Sky Tuning**, set **Sky Brightness** (`rtx.skyBrightness`, default 1) for the visible background. This is also the base brightness for sky lighting. **Sky Lighting Multiplier** (`rtx.sky.lightingMultiplier`, default 1) scales that base for indirect light, sky reflections and sky sampling in volumetric lighting.
