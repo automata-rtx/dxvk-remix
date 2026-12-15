@@ -20,6 +20,11 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include "d3d9_device.h"
+// NV-DXVK start: Optional draw diagnostics
+#ifdef RTX_DRAW_DIAGNOSTICS
+#include "d3d9_draw_diagnostics.h"
+#endif
+// NV-DXVK end
 
 #include "d3d9_interface.h"
 #include "d3d9_swapchain.h"
@@ -162,6 +167,11 @@ namespace dxvk {
 
 
   D3D9DeviceEx::~D3D9DeviceEx() {
+    // NV-DXVK start: Optional draw diagnostics
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::release(m_rtx);
+#endif
+    // NV-DXVK end
     Flush();
     SynchronizeCsThread();
 
@@ -2605,6 +2615,11 @@ namespace dxvk {
     ScopedCpuProfileZone();
 
     D3D9DeviceLock lock = LockDevice();
+    // NV-DXVK start: Optional draw diagnostics
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::begin(m_rtx, m_state, "DrawPrimitive", PrimitiveType, PrimitiveCount);
+#endif
+    // NV-DXVK end
 
     if (unlikely(m_state.vertexDecl == nullptr))
       return D3DERR_INVALIDCALL;
@@ -2615,6 +2630,9 @@ namespace dxvk {
     // NV-DXVK start: geometry processing
     const D3D9Rtx::DrawContext drawContext { PrimitiveType, (INT) StartVertex, 0, 0, 0, PrimitiveCount, FALSE };
     const PrepareDrawFlags drawPrepare = m_rtx.PrepareDrawGeometryForRT(false, drawContext);
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::record(m_rtx, m_state, drawContext, drawPrepare, GetInstanceCount(), m_state.vertexBuffers[0].stride);
+#endif
 
     if ((drawPrepare & PrepareDrawFlag::ApplyDrawState) ||
         (drawPrepare & PrepareDrawFlag::OriginalDrawCall)) {
@@ -2659,6 +2677,11 @@ namespace dxvk {
     ScopedCpuProfileZone();
 
     D3D9DeviceLock lock = LockDevice();
+    // NV-DXVK start: Optional draw diagnostics
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::begin(m_rtx, m_state, "DrawIndexedPrimitive", PrimitiveType, PrimitiveCount);
+#endif
+    // NV-DXVK end
 
     if (unlikely(m_state.vertexDecl == nullptr))
       return D3DERR_INVALIDCALL;
@@ -2669,6 +2692,9 @@ namespace dxvk {
     // NV-DXVK start: geometry processing
     const D3D9Rtx::DrawContext drawContext = { PrimitiveType, BaseVertexIndex, MinVertexIndex, NumVertices, StartIndex, PrimitiveCount, TRUE };
     const PrepareDrawFlags drawPrepare = m_rtx.PrepareDrawGeometryForRT(true, drawContext);
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::record(m_rtx, m_state, drawContext, drawPrepare, GetInstanceCount(), m_state.vertexBuffers[0].stride);
+#endif
 
     if ((drawPrepare & PrepareDrawFlag::ApplyDrawState) ||
         (drawPrepare & PrepareDrawFlag::OriginalDrawCall)) {
@@ -2713,6 +2739,11 @@ namespace dxvk {
     ScopedCpuProfileZone();
 
     D3D9DeviceLock lock = LockDevice();
+    // NV-DXVK start: Optional draw diagnostics
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::begin(m_rtx, m_state, "DrawPrimitiveUP", PrimitiveType, PrimitiveCount);
+#endif
+    // NV-DXVK end
 
     if (unlikely(m_state.vertexDecl == nullptr))
       return D3DERR_INVALIDCALL;
@@ -2731,6 +2762,9 @@ namespace dxvk {
     // NV-DXVK start: geometry processing
     const D3D9Rtx::DrawContext drawContext = { PrimitiveType, 0, 0, 0, 0, PrimitiveCount, FALSE };
     const PrepareDrawFlags drawPrepare = m_rtx.PrepareDrawUPGeometryForRT(false, upSlice, D3DFMT_UNKNOWN, 0, 0, dataSize, VertexStreamZeroStride, drawContext);
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::record(m_rtx, m_state, drawContext, drawPrepare, GetInstanceCount(), VertexStreamZeroStride);
+#endif
 
     if ((drawPrepare & PrepareDrawFlag::ApplyDrawState) ||
         (drawPrepare & PrepareDrawFlag::OriginalDrawCall)) {
@@ -2782,6 +2816,11 @@ namespace dxvk {
     ScopedCpuProfileZone();
 
     D3D9DeviceLock lock = LockDevice();
+    // NV-DXVK start: Optional draw diagnostics
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::begin(m_rtx, m_state, "DrawIndexedPrimitiveUP", PrimitiveType, PrimitiveCount);
+#endif
+    // NV-DXVK end
 
     if (unlikely(m_state.vertexDecl == nullptr))
         return D3DERR_INVALIDCALL;
@@ -2807,6 +2846,9 @@ namespace dxvk {
     // NV-DXVK start: geometry processing
     const D3D9Rtx::DrawContext drawContext = { PrimitiveType, 0, MinVertexIndex, NumVertices, 0, PrimitiveCount, TRUE };
     const PrepareDrawFlags drawPrepare = m_rtx.PrepareDrawUPGeometryForRT(true, upSlice, IndexDataFormat, indicesSize, vertexDataSize, vertexDataSize, VertexStreamZeroStride, drawContext);
+#ifdef RTX_DRAW_DIAGNOSTICS
+    drawDiagnostics::record(m_rtx, m_state, drawContext, drawPrepare, GetInstanceCount(), VertexStreamZeroStride);
+#endif
 
     if ((drawPrepare & PrepareDrawFlag::ApplyDrawState) ||
         (drawPrepare & PrepareDrawFlag::OriginalDrawCall)) {

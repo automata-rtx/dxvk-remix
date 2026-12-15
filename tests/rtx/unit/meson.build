@@ -32,6 +32,14 @@ test_env.append('PATH', nrc_dll_path, nrd_lib_path, join_paths(usd_lib_path, 'bi
 
 tests = []
 
+if get_option('enable_draw_diagnostics')
+  exe = executable('test_draw_diagnostics', files('test_draw_diagnostics.cpp'),
+    win_subsystem : 'console', override_options : ['cpp_std='+dxvk_cpp_std])
+  test('test_draw_diagnostics', exe, env : test_env)
+  test('test_draw_capture', python_interpreter, args : files('test_draw_capture.py'))
+  tests += exe
+endif
+
 # Compile the production Slang projection helper to CPU code for numerical regression tests.
 render_target_motion_cpu = custom_target('render_target_motion_cpu',
   input : 'test_render_target_motion.slang',

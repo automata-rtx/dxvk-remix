@@ -30,6 +30,7 @@ option('enable_d3d11', type : 'boolean', value : false, description: 'Build D3D1
 option('build_id',     type : 'boolean', value : false)
 
 option('enable_tracy',  type : 'boolean', value : false, description: 'Enable Tracy profiler support')
+option('enable_draw_diagnostics', type : 'boolean', value : false, description : 'Compile optional D3D9 draw diagnostics into Remix')
 option('enable_shader_debug_info', type : 'boolean', value : false, description : 'Compile shaders with full debug info for profilers and load them from disk at runtime')
 
 option('tracy_on_demand', type : 'boolean', value : false, description : 'On-demand profiling')
