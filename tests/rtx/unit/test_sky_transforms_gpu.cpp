@@ -1082,6 +1082,30 @@ Color readCubePixel(
   };
 }
 
+void testSkyLightingMultiplier() {
+  const auto* layer = dxvk::RtxOptionLayer::getDerivedLayer();
+  auto& master = dxvk::RtxOptions::skyBrightnessObject();
+  auto& multiplier = dxvk::RtxSkyCompositor::lightingMultiplierObject();
+  const float originalMaster = master();
+  const float originalMultiplier = multiplier();
+
+  master.setImmediately(0.5f, layer);
+  multiplier.setImmediately(multiplier.getDefaultValue(), layer);
+  if (dxvk::RtxSkyCompositor::calculateLightingBrightness() != 0.5f) {
+    throw std::runtime_error("Default sky lighting must preserve legacy sky brightness");
+  }
+  multiplier.setImmediately(4.f, layer);
+  if (dxvk::RtxSkyCompositor::calculateLightingBrightness() != 2.f || master() != 0.5f) {
+    throw std::runtime_error("Sky lighting must scale relative to the unchanged background");
+  }
+  multiplier.setImmediately(0.f, layer);
+  if (dxvk::RtxSkyCompositor::calculateLightingBrightness() != 0.f || master() != 0.5f) {
+    throw std::runtime_error("Disabling sky lighting must retain the visible sky");
+  }
+  multiplier.setImmediately(originalMultiplier, layer);
+  master.setImmediately(originalMaster, layer);
+}
+
 void testPrimaryDomeAlphaBlend(SkyTransformGpuFixture& fixture) {
   const std::vector<uint16_t> image =
     fixture.runPrimaryDomeAlphaBlend();
@@ -1487,6 +1511,7 @@ int main() {
   try {
     std::cout << "Begin sky transform GPU tests" << std::endl;
     SkyTransformGpuFixture fixture;
+    testSkyLightingMultiplier();
     testPrimaryDomeAlphaBlend(fixture);
     testSkyMeshChromaticWheelCubemap(fixture);
     testSkyProbeDirectionalDome(fixture);
