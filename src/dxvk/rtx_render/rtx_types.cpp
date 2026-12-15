@@ -434,6 +434,12 @@ namespace dxvk {
   void DrawCallState::setupCategoriesForGeometry() {
     const XXH64_hash_t assetReplacementHash = getHash(RtxOptions::geometryAssetHashRule());
     setCategory(InstanceCategories::Sky, lookupHash(RtxOptions::skyBoxGeometries(), assetReplacementHash));
+    // Only the original geometry opts out of automatic two-sided blending.
+    // Replacement meshes supply their own winding and culling policy.
+    if (geometryData.cullMode != VK_CULL_MODE_NONE && materialData.blendMode.enableBlending &&
+        lookupHash(InstanceManager::preserveBlendCullingGeometries(), assetReplacementHash)) {
+      geometryData.forceCullBit = true;
+    }
   }
 
   static std::optional<Vector3> makeCameraPosition(const Matrix4& worldToView,

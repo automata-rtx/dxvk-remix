@@ -38,6 +38,7 @@
 #include "rtx_camera_manager.h"
 #include "dxvk_cmdlist.h"
 #include "rtx_opacity_micromap_manager.h"
+#include "rtx_option.h"
 
 namespace dxvk 
 {
@@ -363,6 +364,10 @@ struct IntersectionBillboard {
 //  and the GPU buffers which are required by VK for instancing.
 class InstanceManager : public CommonDeviceObject {
 public:
+  RTX_OPTION("rtx", fast_unordered_set, preserveBlendCullingGeometries, {},
+             "Keep the game's face culling for these alpha-blended geometry asset hashes. Useful for overlapping inside and outside faces.\n"
+             "Uses the same hash rule as skyBoxGeometries. Global culling must be enabled. Two-sided draws stay two-sided.");
+
   InstanceManager(InstanceManager const&) = delete;
   InstanceManager& operator=(InstanceManager const&) = delete;
 
