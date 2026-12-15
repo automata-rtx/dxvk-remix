@@ -1268,7 +1268,9 @@ namespace dxvk {
 
     RTX_OPTION("rtx", bool, fogIgnoreSky, false, "If true, sky draw calls will be skipped when searching for the D3D9 fog values.")
 
-    RTX_OPTION("rtx", float, skyBrightness, 1.f, "");
+    RTX_OPTION("rtx", float, skyBrightness, 1.f,
+               "Sets the brightness of the visible sky and the base brightness for sky lighting and reflections.\n"
+               "Use Sky Lighting Multiplier to adjust lighting and reflections separately from the background.");
     RTX_OPTION("rtx", bool, skyForceHDR, false, "By default sky will be rasterized in the color format used by the game. Set the checkbox to force sky to be rasterized in HDR intermediate format. This may be important when sky textures replaced with HDR textures.");
     RTX_OPTION("rtx", uint32_t, skyProbeSide, 1024, "Resolution of the skybox for indirect illumination (rough reflections, global illumination etc).");
     RTX_OPTION_FLAG("rtx", uint32_t, skyUiDrawcallCount, 0, RtxOptionFlags::NoSave, "");

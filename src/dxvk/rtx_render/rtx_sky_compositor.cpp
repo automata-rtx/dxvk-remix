@@ -162,6 +162,10 @@ RtxSkyCompositor::RtxSkyCompositor(DxvkDevice* device)
   : CommonDeviceObject(device) {
 }
 
+float RtxSkyCompositor::calculateLightingBrightness() {
+  return RtxOptions::skyBrightness() * lightingMultiplier();
+}
+
 void RtxSkyCompositor::rasterizeDome(
     RtxContext* ctx,
     const DomeLight& dome) {

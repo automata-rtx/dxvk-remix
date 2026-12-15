@@ -29,6 +29,7 @@
 #include "../../util/util_matrix.h"
 
 #include "rtx_common_object.h"
+#include "rtx_option.h"
 
 namespace dxvk {
 
@@ -71,6 +72,12 @@ struct SkyMeshDraw {
 class RtxSkyCompositor : public CommonDeviceObject {
 public:
   explicit RtxSkyCompositor(DxvkDevice* device);
+
+  RTX_OPTION_ARGS("rtx.sky", float, lightingMultiplier, 1.f,
+                  "Scales sky lighting and sky reflections relative to Sky Brightness. Also affects sky lighting in fog when enabled.\n"
+                  "1 keeps the original lighting. 0 removes the sky contribution from these paths. The visible sky is unchanged before exposure.",
+                  args.minValue = 0.f);
+  static float calculateLightingBrightness();
 
   void rasterizePrimarySkyMesh(
     RtxContext* ctx,

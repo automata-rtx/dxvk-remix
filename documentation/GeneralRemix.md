@@ -1,12 +1,18 @@
 # General Remix improvements
 
-This guide covers the general-purpose changes on `codex/remix-general`. For an upstream update, start with the [merge checklist](#upstream-merge-checklist). For settings, see [exposure and tone mapping](#exposure-and-tone-mapping) and the [generated option reference](../RtxOptions.md).
+This guide covers the general-purpose changes on `codex/remix-general`. For an upstream update, start with the [merge checklist](#upstream-merge-checklist). For settings, see [sky tuning](#sky-tuning), [exposure and tone mapping](#exposure-and-tone-mapping) and the [generated option reference](../RtxOptions.md).
 
 The first integration uses Remix API 0.7.1. Use matching public headers and runtime binaries. The bridge, DLSS preset selection, experimental GPU-resident scene and API table follow upstream.
 
 ## D3D9 automation
 
 [Per-draw diagnostics](DrawDiagnostics.md) covers the optional test DLL, JSONL format and automated checks. Keep the default build free of tracing. When merging, review the four draw entry points, both preparation paths and the frame boundary together.
+
+## Sky tuning
+
+In **Sky Tuning**, set **Sky Brightness** (`rtx.skyBrightness`, default 1) for the visible background. This is also the base brightness for sky lighting. **Sky Lighting Multiplier** (`rtx.sky.lightingMultiplier`, default 1) scales that base for indirect light, sky reflections and sky sampling in volumetric lighting.
+
+For example, brightness 0.5 and multiplier 2 halve the background radiance while retaining the default lighting. A multiplier of 0 removes sky lighting while keeping the background. A multiplier of 1 preserves existing configs. Direct lights keep their own intensities. Use fixed exposure and global tone mapping for comparisons because adaptation and local tone mapping can change the displayed sky as the scene brightens.
 
 ## Exposure and tone mapping
 
@@ -78,6 +84,8 @@ Use `git show <commit>` for the initial patch. Runtime files below live in [rtx_
 | Tone mapping · `f7394aae` | Review `rtx_tone_mapping.cpp`, `rtx_local_tone_mapping.cpp`, [operators.slangh](../src/dxvk/shaders/rtx/pass/tonemap/operators.slangh) and [localTonemapLuminance](../src/dxvk/shaders/rtx/pass/local_tonemap/local_tonemapping.slangh). Keep explicit operator choices ahead of legacy settings in the same layer. Retain the AgX and GT7 source registrations in [Meson](../src/dxvk/meson.build) and [license notices](../ThirdPartyLicenses.txt). |
 | Projection · `2eda49d6` | [d3d9_rtx_utils.cpp](../src/d3d9/d3d9_rtx_utils.cpp) masks count with `0x7` and generation mode with `0xffff0000`. Trace `projectedTextureCount` through draw identity, dirty checks, cached instances and surface packing. Clear it when replacing the transform for terrain or replacement geometry. Apply translation and scroll as offset × Q before division. Check current and previous texture bases and the opacity micromap exclusion. |
 | GPU test teardown · `21ee36a6` | Bare-device fixtures bypass D3D9 shutdown. Declare [TestDeviceCleanup](../tests/rtx/unit/test_device_cleanup.h) after the device and before its contexts. Verify the process exits successfully even when the test prints a pass before teardown. |
+
+For **sky tuning**, keep `compositeArgs.skyBrightness` in [rtx_composite.cpp](../src/dxvk/rtx_render/rtx_composite.cpp) at the master value for both the matte and primary probe. Only the ray constants in [rtx_context.cpp](../src/dxvk/rtx_render/rtx_context.cpp) use `RtxSkyCompositor::calculateLightingBrightness()`. Run `test_sky_transforms_gpu` and compare a sky-facing mirror against the background at multipliers 0, 1 and 4 with fixed exposure.
 
 ### Check CPU and shader layouts
 
