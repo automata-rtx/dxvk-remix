@@ -434,6 +434,13 @@ namespace dxvk {
   void DrawCallState::setupCategoriesForGeometry() {
     const XXH64_hash_t assetReplacementHash = getHash(RtxOptions::geometryAssetHashRule());
     setCategory(InstanceCategories::Sky, lookupHash(RtxOptions::skyBoxGeometries(), assetReplacementHash));
+    // The same texture can cover a raised overlay and a standalone surface.
+    // Keep explicit texture classifications and terrain baking in control.
+    if (materialData.blendMode.enableBlending && !testCategoryFlags(DECAL_CATEGORY_FLAGS) &&
+        !testCategoryFlags(InstanceCategories::Terrain, InstanceCategories::Sky) &&
+        lookupHash(InstanceManager::decalGeometries(), assetReplacementHash)) {
+      setCategory(InstanceCategories::DecalStatic, true);
+    }
     // Only the original geometry opts out of automatic two-sided blending.
     // Replacement meshes supply their own winding and culling policy.
     if (geometryData.cullMode != VK_CULL_MODE_NONE && materialData.blendMode.enableBlending &&
