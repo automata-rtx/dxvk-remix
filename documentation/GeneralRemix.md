@@ -14,6 +14,12 @@ Remix usually makes blended surfaces two-sided. When a game layers inside and ou
 
 For merges, check `DrawCallState::setupCategoriesForGeometry` and `determineInstanceFlags` together. The former sets the original geometry's `forceCullBit`. The latter preserves the application's cull mode and winding. Explicit two-sided draws, global culling disablement and hair-card exceptions still win. Replacement geometry has its own cull policy. Compare the same view with the tag absent and present. Check that only the intended instance loses the Vulkan triangle-facing cull-disable flag and the mesh remains visible from its intended side.
 
+## Static decals by mesh
+
+Use `rtx.decalGeometries` in `rtx.conf` when a blended overlay shares a texture with surfaces that need ordinary shading. Supply the original `hashInfo.meshHash` values as comma-separated hexadecimal numbers. The default set is empty. This is a direct static decal selection and requires no terrain baker changes.
+
+On merge, check `DrawCallState::setupCategoriesForGeometry` after hash finalization and the blend gate in `rtx_instance_manager.cpp`. Preserve earlier decal, terrain and sky choices. Verify a second blended mesh with the same texture and an opaque control. A geometry hash can be reused across instances, so avoid selecting a mesh that also appears without a backing surface.
+
 ## Sky tuning
 
 In **Sky Tuning**, set **Sky Brightness** (`rtx.skyBrightness`, default 1) for the visible background. This is also the base brightness for sky lighting. **Sky Lighting Multiplier** (`rtx.sky.lightingMultiplier`, default 1) scales that base for indirect light, sky reflections and sky sampling in volumetric lighting.
