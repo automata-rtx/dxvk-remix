@@ -67,6 +67,25 @@ namespace {
 } // namespace
 
 namespace dxvk {
+  // Dusklight x64 only. The host saves/restores the material around one ordinary
+  // indexed draw. The D3D9 frontend already snapshots it into LegacyMaterialData.
+  // No pending "next draw" state can escape a rejected draw or a command list.
+  static constexpr float kDusklightWaterV1 = -0x445701;
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV1(
+    IDirect3DDevice9* device, DWORD argb, DWORD opacity) {
+    if (!device || opacity > 255)
+      return D3DERR_INVALIDCALL;
+    D3DMATERIAL9 water = {};
+    water.Emissive.a = kDusklightWaterV1;
+    water.Diffuse = { float((argb >> 16) & 255) / 255.f, float((argb >> 8) & 255) / 255.f,
+                      float(argb & 255) / 255.f, float(argb >> 24) / 255.f };
+    water.Ambient.a = float(opacity) / 255.f;
+    return device->SetMaterial(&water);
+  }
+
+  static bool isDusklightWater(const LegacyMaterialData& legacy) {
+    return legacy.getLegacyMaterial().Emissive.a == kDusklightWaterV1;
+  }
 
   // Compute a hash that can be used to check if an external draw is identical to the previous frame's draw.
   XXH64_hash_t ExternalDrawState::computeExternalDrawIdentityHash() const {
@@ -1010,7 +1029,13 @@ namespace dxvk {
         m_device->getCommon()->getTextureManager().getTextureCacheGeneration() ==
         m_textureCacheGenerationValidForPreserve;
 
-    const XXH64_hash_t legacyMaterialIdentityHash = input.getMaterialData().computeIdentityHash();
+    auto legacyMaterialIdentityHash = input.getMaterialData().computeIdentityHash();
+    // The normal preserve key deliberately excludes D3DMATERIAL9. Palette
+    // changes must refresh water without changing its replacement lookup key.
+    if (isDusklightWater(input.getMaterialData())) {
+      const auto& water = input.getMaterialData().getLegacyMaterial();
+      legacyMaterialIdentityHash = XXH3_64bits_withSeed(&water, sizeof(water), legacyMaterialIdentityHash);
+    }
     const bool legacyMaterialIdentityHashMatch =
         replacementInstance->legacyMaterialIdentityHash == legacyMaterialIdentityHash;
 
@@ -1120,6 +1145,30 @@ namespace dxvk {
       MaterialData renderMaterialData = input.getMaterialData().as<RayPortalMaterialData>();
       renderMaterialData.getRayPortalMaterialData().setRayPortalIndex(rayPortalTextureIndex);
       return renderMaterialData;
+    }
+
+    // Explicit materials, mods and ray portals retain priority. Texture 0 is
+    // the original asset. Texture 1, when present, is a linear octahedral normal.
+    const auto& legacy = input.getMaterialData();
+    if (isDusklightWater(legacy)) {
+      const auto& water = legacy.getLegacyMaterial();
+      const auto& c = water.Diffuse;
+      // Artistic approximation. C1.a raises the opacity floor and K3.a
+      // scales coverage. Use both to shorten the attenuation distance in cm.
+      const float density = water.Ambient.a * (0.5f + 0.5f * c.a);
+      const Vector3 tint(0.1f + 0.88f * c.r, 0.1f + 0.88f * c.g, 0.1f + 0.88f * c.b);
+      const auto& normal = legacy.getColorTexture2();
+      if (normal.isImageEmpty()) {
+        ONCE(Logger::info("Dusklight water v1: translucent surface without ripple map"));
+      } else {
+        ONCE(Logger::info("Dusklight water v1: translucent surface with ripple normal"));
+      }
+      return MaterialData { TranslucentMaterialData {
+        normal, {}, {}, 1.333f, tint, 100.f / (0.15f + density),
+        false, 0.f, Vector3(0.f), 1, 1, 0, false, 0.001f, false,
+        lss::Mdl::Filter::Linear, lss::Mdl::WrapMode::Repeat, lss::Mdl::WrapMode::Repeat,
+        0.f, 0.f, Vector2(1.f), Vector2(0.f), 0.f
+      } };
     }
 
     // Standard legacy material conversion
