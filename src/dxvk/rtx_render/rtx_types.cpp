@@ -32,6 +32,21 @@
 
 namespace dxvk {
 
+  // Like DusklightWaterV1, use the D3D9 material snapshot for this draw.
+  // The caller restores the exact material even when conversion skips the draw.
+  static constexpr float kDusklightStaticDecalV1 = -0x444301;
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightStaticDecalV1(
+    IDirect3DDevice9* device, D3DMATERIAL9* previous) {
+    if (!device || !previous)
+      return D3DERR_INVALIDCALL;
+    const HRESULT result = device->GetMaterial(previous);
+    if (FAILED(result))
+      return result;
+    D3DMATERIAL9 decal = *previous;
+    decal.Emissive.a = kDusklightStaticDecalV1;
+    return device->SetMaterial(&decal);
+  }
+
   // Instance constructor, getter, and assignment operator
   PrimInstance::PrimInstance(RtInstance* instance) : m_type(Type::Instance) {
     m_ptr.instance = instance;
@@ -436,10 +451,16 @@ namespace dxvk {
     setCategory(InstanceCategories::Sky, lookupHash(RtxOptions::skyBoxGeometries(), assetReplacementHash));
     // The same texture can cover a raised overlay and a standalone surface.
     // Keep explicit texture classifications and terrain baking in control.
+    const bool requestedDecal = materialData.getLegacyMaterial().Emissive.a == kDusklightStaticDecalV1;
     if (materialData.blendMode.enableBlending && !testCategoryFlags(DECAL_CATEGORY_FLAGS) &&
         !testCategoryFlags(InstanceCategories::Terrain, InstanceCategories::Sky) &&
-        lookupHash(InstanceManager::decalGeometries(), assetReplacementHash)) {
+        (requestedDecal || lookupHash(InstanceManager::decalGeometries(), assetReplacementHash))) {
       setCategory(InstanceCategories::DecalStatic, true);
+      if (requestedDecal) {
+        ONCE(Logger::info("Dusklight terrain: accepted automatic static decal"));
+      } else {
+        ONCE(Logger::info("Dusklight terrain: accepted geometry hash fallback"));
+      }
     }
     // Only the original geometry opts out of automatic two-sided blending.
     // Replacement meshes supply their own winding and culling policy.

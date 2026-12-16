@@ -71,16 +71,22 @@ namespace dxvk {
   // indexed draw. The D3D9 frontend already snapshots it into LegacyMaterialData.
   // No pending "next draw" state can escape a rejected draw or a command list.
   static constexpr float kDusklightWaterV1 = -0x445701;
-  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV1(
-    IDirect3DDevice9* device, DWORD argb, DWORD opacity) {
-    if (!device || opacity > 255)
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV2(
+    IDirect3DDevice9* device, DWORD argb, DWORD opacity, DWORD densityPercent) {
+    if (!device || opacity > 255 || densityPercent > 300)
       return D3DERR_INVALIDCALL;
     D3DMATERIAL9 water = {};
     water.Emissive.a = kDusklightWaterV1;
     water.Diffuse = { float((argb >> 16) & 255) / 255.f, float((argb >> 8) & 255) / 255.f,
                       float(argb & 255) / 255.f, float(argb >> 24) / 255.f };
     water.Ambient.a = float(opacity) / 255.f;
+    water.Ambient.r = float(densityPercent) / 100.f;
     return device->SetMaterial(&water);
+  }
+
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV1(
+    IDirect3DDevice9* device, DWORD argb, DWORD opacity) {
+    return DusklightWaterV2(device, argb, opacity, 100);
   }
 
   static bool isDusklightWater(const LegacyMaterialData& legacy) {
@@ -1060,7 +1066,8 @@ namespace dxvk {
     } else {
       // Any RtxOption read inside the dynamic update should force a full update when changed.
       RTX_OPTION_INVALIDATION_SCOPE(RtxOptionFlags::InvalidatesDrawcallTranslation);
-      MaterialData renderMaterialData = determineMaterialData(overrideMaterialData, input);
+      bool animateDusklightRipples;
+      MaterialData renderMaterialData = determineMaterialData(overrideMaterialData, input, animateDusklightRipples);
       if (!activeReplacementsMatch) {
         replacementInstance->setup({}, pReplacements ? pReplacements->replacements.size() : 0, pReplacements);
       }
@@ -1078,6 +1085,12 @@ namespace dxvk {
         RtInstance* instance = processDrawCallState(ctx, input, renderMaterialData,
             *replacementInstance, existingInstance, nullptr);
         if (instance != nullptr) {
+          // Reuse the shader's two moving normal samples only on the generated
+          // surface. A texture category would also animate unrelated users of
+          // the mask and suppress authored UV transforms on replacements.
+          if (animateDusklightRipples)
+            instance->surface.isAnimatedWater = true;
+
           if (replacementInstance->root.getUntyped() == nullptr) {
             replacementInstance->setup(PrimInstance(instance, PrimInstance::Type::Instance), 1, nullptr);
           }
@@ -1118,7 +1131,9 @@ namespace dxvk {
     }
   }
 
-  MaterialData SceneManager::determineMaterialData(const MaterialData* overrideMaterialData, const DrawCallState& input) {
+  MaterialData SceneManager::determineMaterialData(const MaterialData* overrideMaterialData, const DrawCallState& input,
+                                                   bool& animateDusklightRipples) {
+    animateDusklightRipples = false;
     ScopedCpuProfileZone();
     // First see if we have an explicit override
     if (overrideMaterialData != nullptr) {
@@ -1156,15 +1171,23 @@ namespace dxvk {
       // Artistic approximation. C1.a raises the opacity floor and K3.a
       // scales coverage. Use both to shorten the attenuation distance in cm.
       const float density = water.Ambient.a * (0.5f + 0.5f * c.a);
-      const Vector3 tint(0.1f + 0.88f * c.r, 0.1f + 0.88f * c.g, 0.1f + 0.88f * c.b);
+      // Scale absorption, including the original floor. Unit transmittance
+      // clears absorption without an infinite distance or changing the IOR.
+      const float scale = water.Ambient.r;
+      // A hand-edited 1% profile can exceed the half-float storage range.
+      const float distance = scale > 0.f ? std::min(65504.f, 100.f / ((0.15f + density) * scale)) : 100.f;
+      const Vector3 tint = scale > 0.f
+        ? Vector3(0.1f + 0.88f * c.r, 0.1f + 0.88f * c.g, 0.1f + 0.88f * c.b)
+        : Vector3(1.f);
       const auto& normal = legacy.getColorTexture2();
       if (normal.isImageEmpty()) {
-        ONCE(Logger::info("Dusklight water v1: translucent surface without ripple map"));
+        ONCE(Logger::info("Dusklight water: translucent surface without ripple map"));
       } else {
-        ONCE(Logger::info("Dusklight water v1: translucent surface with ripple normal"));
+        animateDusklightRipples = true;
+        ONCE(Logger::info("Dusklight water: translucent surface with ripple normal"));
       }
       return MaterialData { TranslucentMaterialData {
-        normal, {}, {}, 1.333f, tint, 100.f / (0.15f + density),
+        normal, {}, {}, 1.333f, tint, distance,
         false, 0.f, Vector3(0.f), 1, 1, 0, false, 0.001f, false,
         lss::Mdl::Filter::Linear, lss::Mdl::WrapMode::Repeat, lss::Mdl::WrapMode::Repeat,
         0.f, 0.f, Vector2(1.f), Vector2(0.f), 0.f

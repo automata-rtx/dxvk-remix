@@ -427,7 +427,8 @@ private:
   // Print all RtInstances for debugging
   void printAllRtInstances();
   
-  MaterialData determineMaterialData(const MaterialData* overrideMaterialData, const DrawCallState& input);
+  MaterialData determineMaterialData(const MaterialData* overrideMaterialData, const DrawCallState& input,
+                                     bool& animateDusklightRipples);
   
   const uint32_t kInvalidMaterialCacheIndex = UINT32_MAX;
   bool m_enqueueDelayedClear = false;
