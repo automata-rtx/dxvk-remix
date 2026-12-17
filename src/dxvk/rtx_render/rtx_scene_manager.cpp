@@ -25,6 +25,7 @@
 
 #include "rtx_asset_replacer.h"
 #include "rtx_scene_manager.h"
+#include "rtx_dusklight_emission.h"
 #include "rtx_sky_compositor.h"
 #include "rtx_opacity_micromap_manager.h"
 #include "dxvk_device.h"
@@ -92,6 +93,10 @@ namespace dxvk {
   extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV1(
     IDirect3DDevice9* device, DWORD argb, DWORD opacity) {
     return DusklightWaterV2(device, argb, opacity, 100);
+  }
+
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightSetEmissionV1(D3DMATERIAL9* material, float gain) {
+    return dusklight::markEmission(material, gain);
   }
 
   // Compute a hash that can be used to check if an external draw is identical to the previous frame's draw.
@@ -1042,6 +1047,11 @@ namespace dxvk {
     if (input.getMaterialData().isDusklightWater()) {
       const auto& water = input.getMaterialData().getLegacyMaterial();
       legacyMaterialIdentityHash = XXH3_64bits_withSeed(&water, sizeof(water), legacyMaterialIdentityHash);
+    } else {
+      // Only the preservation key changes. Replacement and capture hashes
+      // continue to identify the original texture even when the lamp is off.
+      legacyMaterialIdentityHash = dusklight::emissionPreserveKey(
+        input.getMaterialData(), legacyMaterialIdentityHash, input.getGeometryData().color0Buffer.defined());
     }
     const bool legacyMaterialIdentityHashMatch =
         replacementInstance->legacyMaterialIdentityHash == legacyMaterialIdentityHash;
@@ -1067,8 +1077,8 @@ namespace dxvk {
     } else {
       // Any RtxOption read inside the dynamic update should force a full update when changed.
       RTX_OPTION_INVALIDATION_SCOPE(RtxOptionFlags::InvalidatesDrawcallTranslation);
-      bool animateDusklightRipples;
-      MaterialData renderMaterialData = determineMaterialData(overrideMaterialData, input, animateDusklightRipples);
+      DusklightSurface dusklightSurface;
+      MaterialData renderMaterialData = determineMaterialData(overrideMaterialData, input, dusklightSurface);
       if (!activeReplacementsMatch) {
         replacementInstance->setup({}, pReplacements ? pReplacements->replacements.size() : 0, pReplacements);
       }
@@ -1086,11 +1096,13 @@ namespace dxvk {
         RtInstance* instance = processDrawCallState(ctx, input, renderMaterialData,
             *replacementInstance, existingInstance, nullptr);
         if (instance != nullptr) {
-          // Reuse the shader's two moving normal samples only on the generated
-          // surface. A texture category would also animate unrelated users of
-          // the mask and suppress authored UV transforms on replacements.
-          if (animateDusklightRipples)
+          // Only generated surfaces need these overrides. Leave replacements alone.
+          if (dusklightSurface == DusklightSurface::AnimatedWater) {
             instance->surface.isAnimatedWater = true;
+          } else if (dusklightSurface == DusklightSurface::VertexEmitter) {
+            // Normalizing baked lighting would turn a black emission mask white.
+            instance->surface.isVertexColorBakedLighting = false;
+          }
 
           if (replacementInstance->root.getUntyped() == nullptr) {
             replacementInstance->setup(PrimInstance(instance, PrimInstance::Type::Instance), 1, nullptr);
@@ -1133,8 +1145,8 @@ namespace dxvk {
   }
 
   MaterialData SceneManager::determineMaterialData(const MaterialData* overrideMaterialData, const DrawCallState& input,
-                                                   bool& animateDusklightRipples) {
-    animateDusklightRipples = false;
+                                                   DusklightSurface& dusklightSurface) {
+    dusklightSurface = DusklightSurface::None;
     ScopedCpuProfileZone();
     // First see if we have an explicit override
     if (overrideMaterialData != nullptr) {
@@ -1184,7 +1196,7 @@ namespace dxvk {
       if (normal.isImageEmpty()) {
         ONCE(Logger::info("Dusklight water: translucent surface without ripple map"));
       } else {
-        animateDusklightRipples = true;
+        dusklightSurface = DusklightSurface::AnimatedWater;
         ONCE(Logger::info("Dusklight water: translucent surface with ripple normal"));
       }
       MaterialData medium { TranslucentMaterialData {
@@ -1201,8 +1213,13 @@ namespace dxvk {
       return medium;
     }
 
-    // Standard legacy material conversion
-    return input.getMaterialData().as<OpaqueMaterialData>();
+    // Generate emission only on the legacy fallback after replacement lookup.
+    auto opaque = legacy.as<OpaqueMaterialData>();
+    if (dusklight::applyEmission(legacy, opaque, input.getGeometryData().color0Buffer.defined()) &&
+        legacy.textureColorArg1Source == RtTextureArgSource::VertexColor0) {
+      dusklightSurface = DusklightSurface::VertexEmitter;
+    }
+    return opaque;
   }
 
   void SceneManager::createEffectLight(Rc<DxvkContext> ctx, const DrawCallState& input, const RtInstance* instance) {

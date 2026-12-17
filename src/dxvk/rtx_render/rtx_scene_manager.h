@@ -427,8 +427,9 @@ private:
   // Print all RtInstances for debugging
   void printAllRtInstances();
   
+  enum class DusklightSurface { None, AnimatedWater, VertexEmitter };
   MaterialData determineMaterialData(const MaterialData* overrideMaterialData, const DrawCallState& input,
-                                     bool& animateDusklightRipples);
+                                     DusklightSurface& dusklightSurface);
   
   const uint32_t kInvalidMaterialCacheIndex = UINT32_MAX;
   bool m_enqueueDelayedClear = false;
