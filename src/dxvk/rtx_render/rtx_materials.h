@@ -1230,8 +1230,9 @@ struct RtTranslucentSurfaceMaterial {
     // data[17]: samplerFeedbackStamp
     writeGPUHelperExplicit<2>(data, offset, m_samplerFeedbackStamp);
 
-    // data[18 - 31]
-    writeGPUPadding<28>(data, offset);
+    // data[18] and padding through data[31]
+    writeGPUHelper(data, offset, glm::packHalf1x16(m_waterScattering));
+    writeGPUPadding<26>(data, offset);
 
     assert(offset - oldOffset == kSurfaceMaterialGPUSize);
   }
@@ -1246,6 +1247,11 @@ struct RtTranslucentSurfaceMaterial {
 
   bool operator==(const RtTranslucentSurfaceMaterial& r) const {
     return m_cachedHash == r.m_cachedHash;
+  }
+
+  void setWaterScattering(float strength) {
+    m_waterScattering = strength;
+    updateCachedHash();
   }
 
   XXH64_hash_t getHash() const {
@@ -1300,6 +1306,8 @@ private:
       m_samplerFeedbackStamp,
     };
     m_cachedHash = XXH3_64bits(&hashData, sizeof(hashData));
+    if (m_waterScattering > 0.f)
+      m_cachedHash = XXH64(&m_waterScattering, sizeof(m_waterScattering), m_cachedHash);
   }
 
   void updateCachedData() {
@@ -1345,6 +1353,8 @@ private:
   float m_cachedBaseReflectivity;
   float m_cachedTransmittanceMeasurementDistanceOrThickness;
   float m_cachedEmissiveIntensity;
+
+  float m_waterScattering = 0.f;
 };
 
 struct RtRayPortalSurfaceMaterial {
@@ -2118,6 +2128,8 @@ private:
 
 struct MaterialData {
   bool m_ignored = false;
+  // Generated water only. Leave authored glass and material overrides untouched.
+  float m_waterScattering = 0.f;
 
   using MaterialVariant = std::variant<
     OpaqueMaterialData,
@@ -2156,7 +2168,8 @@ struct MaterialData {
   }
 
   XXH64_hash_t getHash() const {
-    return std::visit([](auto const& mat) { return mat.getHash(); }, m_data);
+    const auto hash = std::visit([](auto const& mat) { return mat.getHash(); }, m_data);
+    return m_waterScattering > 0.f ? XXH64(&m_waterScattering, sizeof(m_waterScattering), hash) : hash;
   }
 
   const Rc<DxvkSampler>& getSamplerOverride() const {

@@ -71,9 +71,9 @@ namespace dxvk {
   // indexed draw. The D3D9 frontend already snapshots it into LegacyMaterialData.
   // No pending "next draw" state can escape a rejected draw or a command list.
   static constexpr float kDusklightWaterV1 = -0x445701;
-  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV2(
-    IDirect3DDevice9* device, DWORD argb, DWORD opacity, DWORD densityPercent) {
-    if (!device || opacity > 255 || densityPercent > 300)
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV3(
+    IDirect3DDevice9* device, DWORD argb, DWORD opacity, DWORD densityPercent, DWORD scattering) {
+    if (!device || opacity > 255 || densityPercent > 300 || scattering > 1)
       return D3DERR_INVALIDCALL;
     D3DMATERIAL9 water = {};
     water.Emissive.a = kDusklightWaterV1;
@@ -81,7 +81,13 @@ namespace dxvk {
                       float(argb & 255) / 255.f, float(argb >> 24) / 255.f };
     water.Ambient.a = float(opacity) / 255.f;
     water.Ambient.r = float(densityPercent) / 100.f;
+    water.Ambient.g = float(scattering);
     return device->SetMaterial(&water);
+  }
+
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV2(
+    IDirect3DDevice9* device, DWORD argb, DWORD opacity, DWORD densityPercent) {
+    return DusklightWaterV3(device, argb, opacity, densityPercent, 0);
   }
 
   extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV1(
@@ -1186,12 +1192,18 @@ namespace dxvk {
         animateDusklightRipples = true;
         ONCE(Logger::info("Dusklight water: translucent surface with ripple normal"));
       }
-      return MaterialData { TranslucentMaterialData {
+      MaterialData medium { TranslucentMaterialData {
         normal, {}, {}, 1.333f, tint, distance,
         false, 0.f, Vector3(0.f), 1, 1, 0, false, 0.001f, false,
         lss::Mdl::Filter::Linear, lss::Mdl::WrapMode::Repeat, lss::Mdl::WrapMode::Repeat,
         0.f, 0.f, Vector2(1.f), Vector2(0.f), 0.f
       } };
+      if (water.Ambient.g > 0.f && scale > 0.f) {
+        ONCE(Logger::info("Dusklight water: transmission scattering"));
+        // Scene-linear source scale, modulated by the palette in the resolver.
+        medium.m_waterScattering = 0.012f;
+      }
+      return medium;
     }
 
     // Standard legacy material conversion
@@ -2359,7 +2371,10 @@ namespace dxvk {
 
       surfaceMaterial.emplace(opaqueSurfaceMaterial);
     } else if (renderMaterialDataType == MaterialDataType::Translucent) {
-      surfaceMaterial.emplace(createTranslucentSurfaceMaterial(renderMaterialData.getTranslucentMaterialData(), samplerIndex, hasTexcoords));
+      auto translucent = createTranslucentSurfaceMaterial(renderMaterialData.getTranslucentMaterialData(), samplerIndex, hasTexcoords);
+      if (renderMaterialData.m_waterScattering > 0.f)
+        translucent.setWaterScattering(renderMaterialData.m_waterScattering);
+      surfaceMaterial.emplace(translucent);
     } else if (renderMaterialDataType == MaterialDataType::RayPortal) {
       const auto& rayPortalMaterialData = renderMaterialData.getRayPortalMaterialData();
 

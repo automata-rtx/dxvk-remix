@@ -140,8 +140,10 @@ struct TranslucentSurfaceMaterial
   // 17
   uint16_t samplerFeedbackStamp;
 
+  // 18. Zero on authored materials and clear media.
+  float16_t waterScattering;
   // padding (to keep size matching with MemoryPolymorphicSurfaceMaterial)
-  uint16_t data[14];
+  uint16_t data[13];
 };
 
 struct RayPortalSurfaceMaterial

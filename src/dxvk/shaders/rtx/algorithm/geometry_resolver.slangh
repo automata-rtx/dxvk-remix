@@ -3273,6 +3273,16 @@ void geometryPSRResolverVertex(
         translucentSurfaceMaterial);
     }
 
+    // A uniform source integrates to S * (1 - T) over this water segment.
+    // Weight it by the incoming throughput before attenuating the next segment.
+    if (!GBUFFER_FEATURE_LEAN && geometryPSRResolverState.isTransmissionPSR &&
+        translucentSurfaceMaterial.waterScattering > 0.0f)
+    {
+      const vec3 tint = vec3(translucentSurfaceMaterial.transmittanceColor);
+      const vec3 source = float(translucentSurfaceMaterial.waterScattering) * tint * tint;
+      geometryPSRResolverState.radiance += geometryPSRResolverState.attenuation * source * (1.0f - volumeTransmittance);
+    }
+
     geometryPSRResolverState.attenuation *= volumeTransmittance;
   }
 
