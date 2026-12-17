@@ -599,7 +599,19 @@ namespace {
       return RtLightShaping{};
     }
 
-    std::optional<RtLight> toRtLight(const remixapi_LightInfo& info) {
+    // Private retained-light ABI, mirrored by Aurora. Keep the public Remix API unchanged.
+    // The tag is outside the published enum's range. Read its wire value as a 32-bit word.
+    struct DusklightSurfaceLight {
+      uint32_t sType;
+      void* pNext;
+      float position[3];
+      float attenuationRadius;
+      float visibilityDistance;
+    };
+    static_assert(sizeof(remixapi_StructType) == sizeof(uint32_t));
+    static_assert(offsetof(DusklightSurfaceLight, position) == sizeof(pnext::detail::AnyInfoPrototype));
+
+    std::optional<RtLight> toRtLight(const remixapi_LightInfo& info, bool retained = false) {
       if (auto src = pnext::find<remixapi_LightInfoUSDEXT>(&info)) {
         if (auto lightData = LightData::tryCreate(*src)) {
           return lightData->toRtLight();
@@ -668,12 +680,27 @@ namespace {
         );
       }
       if (auto src = pnext::find<remixapi_LightInfoDistantEXT>(&info)) {
-        return RtDistantLight::tryCreate(
+        auto light = RtDistantLight::tryCreate(
           tovec3(src->direction),
           DegToRad(src->angularDiameterDegrees * 0.5f),
           tovec3(info.radiance),
           src->volumetricRadianceScale
         );
+        if (retained && light) {
+          for (const void* p = src->pNext; p; p = pnext::detail::getPNext(p)) {
+            uint32_t tag;
+            std::memcpy(&tag, p, sizeof(tag));
+            if (tag == 0x44534c31u) { // DSL1
+              DusklightSurfaceLight params;
+              std::memcpy(&params, p, sizeof(params));
+              if (!light->setDusklightSurfaceParameters(Vector3(params.position), params.attenuationRadius, params.visibilityDistance)) {
+                return {};
+              }
+              break;
+            }
+          }
+        }
+        return light;
       }
 
       // Note: Return an empty optional if the LightInfo struct does not contain a supported
@@ -1792,7 +1819,7 @@ namespace {
         pnext::find<remixapi_LightInfoDomeEXT>(info) != nullptr) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
-    const auto rtLight = convert::toRtLight(*info);
+    const auto rtLight = convert::toRtLight(*info, true);
     if (!rtLight.has_value()) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
@@ -1820,7 +1847,7 @@ namespace {
         pnext::find<remixapi_LightInfoDomeEXT>(info) != nullptr) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
-    const auto rtLight = convert::toRtLight(*info);
+    const auto rtLight = convert::toRtLight(*info, true);
     if (!rtLight.has_value()) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }

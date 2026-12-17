@@ -57,6 +57,7 @@ struct DecodedPolymorphicLight
   vec3 radiance;
   LightShaping shaping;
   uvec4 data0;
+  vec3 dusklightPosition;
   uvec4 data2;
   uvec4 data3;
 };
@@ -118,6 +119,9 @@ struct DistantLight
   float cosHalfAngle; // Note: Assumed to be != 1 to avoid delta light case
   float sinHalfAngle;
   vec3 radiance;
+  vec3 dusklightPosition;
+  float inverseRadiusSquared;
+  float visibilityDistance;
   // Note: No shaping as it has little reasonable meaning for a Distant light
 };
 

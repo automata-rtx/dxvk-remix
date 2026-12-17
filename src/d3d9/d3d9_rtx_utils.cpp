@@ -13,6 +13,21 @@
 #include "../util/util_math.h"
 
 namespace dxvk {
+  // Private Twilight V1 contract. The caller restores the material after each
+  // marked draw. Consume the marker here, before legacy material hashing.
+  static constexpr float kDusklightVertexColorV1 = -0x444302;
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightSetVertexColorV1(
+    IDirect3DDevice9* device, D3DMATERIAL9* previous) {
+    if (!device || !previous)
+      return D3DERR_INVALIDCALL;
+    const HRESULT result = device->GetMaterial(previous);
+    if (FAILED(result))
+      return result;
+    D3DMATERIAL9 material = *previous;
+    material.Emissive.a = kDusklightVertexColorV1;
+    return device->SetMaterial(&material);
+  }
+
   bool getMinMaxBoneIndices(const uint8_t* pBoneIndices, uint32_t stride, uint32_t vertexCount, uint32_t numBonesPerVertex, int& minBoneIndex, int& maxBoneIndex) {
     ScopedCpuProfileZone();
     if (vertexCount == 0)
@@ -215,8 +230,10 @@ namespace dxvk {
 
     materialData.d3dMaterial = d3d9State.material;
 
-    // Allow the users to configure vertex color as baked lighting for legacy draw calls.
-    materialData.isVertexColorBakedLighting = RtxOptions::vertexColorIsBakedLighting();
+    const bool authoredColor = d3d9State.material.Emissive.a == kDusklightVertexColorV1;
+    if (authoredColor)
+      materialData.d3dMaterial.Emissive.a = 0.0f;
+    materialData.isVertexColorBakedLighting = !authoredColor && RtxOptions::vertexColorIsBakedLighting();
   }
 
 

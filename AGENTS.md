@@ -5,6 +5,7 @@ or the matching local `../../docs/KnowledgeIndex.md`. Check the game producer an
 Aurora submission path alongside the receiver. Keep shared runtime behaviour in
 [General Remix](documentation/GeneralRemix.md) and game contracts in the umbrella.
 This project targets direct Windows x64 integration without the bridge.
+See [Twilight receiver](documentation/DusklightTwilight.md) for the private lighting and material contract.
 
 This file provides context for AI coding agents working in this repository.
 

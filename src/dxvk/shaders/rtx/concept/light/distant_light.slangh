@@ -35,6 +35,11 @@ DistantLight distantLightCreate(DecodedPolymorphicLight decodedPolymorphicLight)
   distantLight.cosHalfAngle = uintBitsToFloat(decodedPolymorphicLight.data3.x);
   distantLight.sinHalfAngle = uintBitsToFloat(decodedPolymorphicLight.data3.y);
   distantLight.radiance = decodedPolymorphicLight.radiance;
+  // Distant lights have no shaping, so its three words can hold an authored source position.
+  const uint flags = decodedPolymorphicLight.data3.w;
+  distantLight.dusklightPosition = decodedPolymorphicLight.dusklightPosition;
+  distantLight.inverseRadiusSquared = (flags & 2u) != 0u ? uintBitsToFloat(decodedPolymorphicLight.data2.w) : 0.f;
+  distantLight.visibilityDistance = f16tof32((flags >> 8) & 0xffffu);
 
   return distantLight;
 }
@@ -58,24 +63,35 @@ float distantLightCalcWeight(DistantLight distantLight, VolumeInteraction viewVo
     return calcBt709Luminance(distantLight.radiance);
 }
 
-LightSample distantLightSampleArea(DistantLight distantLight, vec2 sampleCoordinates, vec3 position)
+LightSample distantLightSampleArea(DistantLight distantLight, vec2 sampleCoordinates, vec3 position, bool surfaceSample)
 {
   // Calculate the sample direction from a cone of directions
   // Note: This represents the solid angle to be sampled from of the distant light based on its half angle
 
   float uniformConeSolidAnglePdf;
   const vec3 rawDistantDirectionSample = calcUniformConeDirectionSample(sampleCoordinates, distantLight.cosHalfAngle, uniformConeSolidAnglePdf);
-  // Note: No normalization required here as calcUniformConeDirectionSample should produce a normalized direction and a normalized quaternion
-  // should preserve the normalization across a transformation. Do note however that if the quaternion is not normalized for some reason this will
-  // produce incorrect results (but currently the direction the quaternion is constructed with on the CPU side is ensured to be normalized).
-  const vec3 distantDirectionSample = quaternionTransformVector(distantLight.orientation, rawDistantDirectionSample);
+  vec3 travel = distantLight.direction;
+  vec3 distantDirectionSample;
+  float attenuation = 1.f;
+  if (surfaceSample && distantLight.inverseRadiusSquared > 0.f) {
+    // Twilight fill keeps the cap's solid angle but follows the source from each receiver.
+    const vec3 delta = position - distantLight.dusklightPosition;
+    travel = safeNormalize(delta, travel);
+    vec3 u, v;
+    calcOrthonormalBasis(travel.zxy, u, v);
+    distantDirectionSample = u.yzx * rawDistantDirectionSample.x + v.yzx * rawDistantDirectionSample.y + travel * rawDistantDirectionSample.z;
+    attenuation = rcp(1.f + dot(delta, delta) * distantLight.inverseRadiusSquared);
+  } else {
+    distantDirectionSample = quaternionTransformVector(distantLight.orientation, rawDistantDirectionSample);
+  }
 
   // Calculate sample position on the distant light
   // Todo: Since there is no physical distant light to hit (as it is at infinity), this simply uses a large
   // number far enough away from anything in the world, but this could be improved.
 
-  const vec3 distantNormalSample = distantLight.direction;
-  const vec3 distantPositionSample = position + vec3(-distantDirectionSample) * 100000.0f;
+  const float distanceToSample = surfaceSample && distantLight.visibilityDistance > 0.f ? distantLight.visibilityDistance : 100000.f;
+  const vec3 distantNormalSample = travel;
+  const vec3 distantPositionSample = position + vec3(-distantDirectionSample) * distanceToSample;
 
   // Create the light sample
 
@@ -86,6 +102,7 @@ LightSample distantLightSampleArea(DistantLight distantLight, vec2 sampleCoordin
   // Note: This will generate NaNs if cosHalfAngle == 1, but the assumption is that it never will as dirac delta
   // lights are not handled properly by this light model for performance.
   lightSample.radiance = distantLight.radiance / square(distantLight.sinHalfAngle);
+  lightSample.radiance *= attenuation;
   lightSample.solidAnglePdf = uniformConeSolidAnglePdf;
 
   return lightSample;
@@ -97,7 +114,7 @@ LightSample distantLightSampleArea(
 {
   return distantLightSampleArea(
     distantLight, sampleCoordinates,
-    viewSurfaceInteraction.position);
+    viewSurfaceInteraction.position, true);
 }
 
 LightSample distantLightSampleArea(
@@ -106,5 +123,5 @@ LightSample distantLightSampleArea(
 {
   return distantLightSampleArea(
     distantLight, sampleCoordinates,
-    viewVolumeInteraction.position);
+    viewVolumeInteraction.position, false);
 }

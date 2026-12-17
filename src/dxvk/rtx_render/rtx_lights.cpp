@@ -836,6 +836,24 @@ std::optional<RtDistantLight> RtDistantLight::tryCreate(
   return RtDistantLight{ direction, halfAngle, radiance, volumetricRadianceScale, forceHash };
 }
 
+bool RtDistantLight::setDusklightSurfaceParameters(const Vector3& position, float attenuationRadius, float visibilityDistance) {
+  const float radiusSquared = attenuationRadius * attenuationRadius;
+  if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+      !std::isfinite(attenuationRadius) || attenuationRadius < 0.f ||
+      (attenuationRadius > 0.f && (!std::isnormal(radiusSquared) || !std::isnormal(1.f / radiusSquared))) ||
+      !std::isfinite(visibilityDistance) || visibilityDistance < 0.f || visibilityDistance > FLOAT16_MAX ||
+      (visibilityDistance > 0.f && glm::packHalf1x16(visibilityDistance) == 0) ||
+      !std::isfinite(m_cosHalfAngle) || m_cosHalfAngle == 1.f || m_sinHalfAngle <= 0.f) {
+    return false;
+  }
+
+  m_dusklightPosition = attenuationRadius > 0.f ? position : Vector3{ 0.f, 0.f, 0.f };
+  m_inverseRadiusSquared = attenuationRadius > 0.f ? 1.f / radiusSquared : 0.f;
+  m_visibilityDistance = visibilityDistance;
+  updateCachedHash();
+  return true;
+}
+
 void RtDistantLight::applyTransform(const Matrix4& lightToWorld) {
   // Transform the direction
 
@@ -862,22 +880,27 @@ void RtDistantLight::writeGPUData(unsigned char* data, std::size_t& offset) cons
   writeGPUHelper(data, offset, m_orientation.w);
 
   writeGPUHelper(data, offset, packLogLuv32(m_radiance));
-  writeGPUPadding<12>(data, offset); // no shaping
+  // Distant lights reuse the three shaping words and one padding word in their 64-byte record.
+  writeGPUHelper(data, offset, m_dusklightPosition.x);
+  writeGPUHelper(data, offset, m_dusklightPosition.y);
+  writeGPUHelper(data, offset, m_dusklightPosition.z);
 
   assert(isApproxNormalized(m_direction, kNormalizationThreshold));
   writeGPUHelper(data, offset, m_direction.x);
   writeGPUHelper(data, offset, m_direction.y);
   writeGPUHelper(data, offset, m_direction.z);
-  writeGPUPadding<4>(data, offset);
+  writeGPUHelper(data, offset, m_inverseRadiusSquared);
 
   writeGPUHelper(data, offset, m_cosHalfAngle);
   writeGPUHelper(data, offset, m_sinHalfAngle);
 
   writeGPUDataVolumetricRadianceScale(data, oldOffset, offset, m_volumetricRadianceScale);
 
-  // Note: Distant light type (4)
-  // Todo: Ideally match this with GPU light type constants
-  writeGPUHelper(data, offset, static_cast<uint32_t>(lightTypeDistant << 29));
+  // Bit 0 stays clear (no shaping). See distantLightCreate in distant_light.slangh.
+  const uint32_t flags = (static_cast<uint32_t>(lightTypeDistant) << 29) |
+    (static_cast<uint32_t>(glm::packHalf1x16(m_visibilityDistance)) << 8) |
+    (m_inverseRadiusSquared > 0.f ? 2u : 0u);
+  writeGPUHelper(data, offset, flags);
 
   assert(offset - oldOffset == kLightGPUSize);
 }
@@ -923,6 +946,11 @@ void RtDistantLight::updateCachedHash() {
   // from D3D9 Lights.
   h = XXH64(&m_direction[0], sizeof(m_direction), h);
   h = XXH64(&m_halfAngle, sizeof(m_halfAngle), h);
+  if (m_inverseRadiusSquared > 0.f || m_visibilityDistance > 0.f) {
+    h = XXH64(&m_dusklightPosition[0], sizeof(m_dusklightPosition), h);
+    h = XXH64(&m_inverseRadiusSquared, sizeof(m_inverseRadiusSquared), h);
+    h = XXH64(&m_visibilityDistance, sizeof(m_visibilityDistance), h);
+  }
   // Note: Volumetric radiance scale not included either for performance as it's likely not
   // much more identifying than position and generally is not used.
 

@@ -405,7 +405,6 @@ struct RtDistantLight {
   RtDistantLight(
     const Vector3& direction, float halfAngle, const Vector3& radiance, float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue,
     const XXH64_hash_t forceHash = kForceHashDefaultValue);
-  // A function to try to create the Cylinder Light. If creation fails, an empty optional is returned.
   static std::optional<RtDistantLight> tryCreate(
     const Vector3& direction, float halfAngle, const Vector3& radiance, float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue,
     const XXH64_hash_t forceHash = kForceHashDefaultValue);
@@ -413,6 +412,8 @@ struct RtDistantLight {
   void applyTransform(const Matrix4& lightToWorld);
 
   void writeGPUData(unsigned char* data, std::size_t& offset) const;
+
+  bool setDusklightSurfaceParameters(const Vector3& position, float attenuationRadius, float visibilityDistance);
 
   bool operator==(const RtDistantLight& rhs) const = delete;
 
@@ -456,6 +457,11 @@ private:
   // Note: Computed from half angle, not meant to be modified directly
   float m_cosHalfAngle;
   float m_sinHalfAngle;
+
+  // Retained Dusklight lights supply world-space parameters for surface samples only.
+  Vector3 m_dusklightPosition{ 0.f, 0.f, 0.f };
+  float m_inverseRadiusSquared = 0.f;
+  float m_visibilityDistance = 0.f;
 
   XXH64_hash_t m_cachedHash;
 };
