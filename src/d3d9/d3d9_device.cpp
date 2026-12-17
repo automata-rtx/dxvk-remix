@@ -5271,6 +5271,11 @@ namespace dxvk {
 
   void D3D9DeviceEx::EmitCsChunk(DxvkCsChunkRef&& chunk) {
     ScopedCpuProfileZone();
+    // NV-DXVK start: Submit resource clears before the worker can submit uploads.
+    // A deferred RTX resize can flush the first draw from this chunk before
+    // the next device Flush. A late initializer clear would erase the upload.
+    m_initializer->Flush();
+    // NV-DXVK end
     m_csSeqNum = m_csThread.dispatchChunk(std::move(chunk));
   }
 
