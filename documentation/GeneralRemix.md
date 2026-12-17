@@ -6,6 +6,8 @@ The first integration uses Remix API 0.7.1. Use matching public headers and runt
 
 ## D3D9 resource initialization
 
+The ordering fix landed in `99b141b6`. Keep it in the common branch when rebasing game integrations. It has no game-specific markers or public API changes.
+
 New textures can receive a zero clear on the initializer context and an upload on the main context. A deferred RTX resize on the first draw can submit the upload before the next device flush. A later clear then erases the texture contents. [D3D9DeviceEx::EmitCsChunk](../src/d3d9/d3d9_device.cpp) submits pending initializer work before dispatching each chunk to the worker. This preserves queue order without waiting for GPU completion.
 
 On cold and warm launches, check the first textured surfaces in the albedo debug view (32) with DLSS and Ray Reconstruction enabled. Exercise a delayed resolution setup and verify the clear precedes the upload in submission order. Check streaming workloads for extra submissions when changing the batching policy.
