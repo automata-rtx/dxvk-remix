@@ -24,6 +24,7 @@
 
 #include "rtx_asset_data_manager.h"
 #include "rtx_asset_replacer.h"
+#include "rtx_context.h"
 #include "rtx_light_manager.h"
 #include "rtx_objectpicking.h"
 #include "rtx_option.h"
@@ -2562,6 +2563,27 @@ namespace {
 
 extern "C"
 {
+  // Optional x64 host extension. Queue the snapshot with the draws that can trigger injection.
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightBloomV1(
+      IDirect3DDevice9* device, DWORD mode, DWORD params, DWORD blendRGBA, DWORD monoRGBA, float multiplier) {
+    if (!device || mode > static_cast<DWORD>(dxvk::DusklightBloomMode::Dusk) || (params & 0xfc000000u)
+        || !std::isfinite(multiplier) || multiplier < 0.f || multiplier > 1.f) {
+      return E_INVALIDARG;
+    }
+
+    std::lock_guard lock { s_mutex };
+    auto* remixDevice = tryAsDxvk();
+    if (device != remixDevice) {
+      return D3DERR_INVALIDCALL;
+    }
+
+    const dxvk::DusklightBloomState state { mode, params, blendRGBA, monoRGBA, multiplier };
+    remixDevice->EmitCs([state](dxvk::DxvkContext* ctx) {
+      static_cast<dxvk::RtxContext*>(ctx)->setDusklightBloom(state);
+    });
+    return S_OK;
+  }
+
   // HdRemix queues its bound AOV copies before Present so the completion signal includes them.
   REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixinternal_QueueAovCopy(
     IDirect3DSurface9* destination, remixapi_dxvk_CopyRenderingOutputType type) {

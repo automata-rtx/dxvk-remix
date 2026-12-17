@@ -25,6 +25,7 @@
 #include "rtx_resources.h"
 #include "rtx_asset_exporter.h"
 #include "rtx_camera_manager.h"
+#include "rtx_dusklight_bloom.h"
 #include "rtx/pass/nrd_args.h"
 
 #include <array>
@@ -95,6 +96,7 @@ namespace dxvk {
       * \param [in] targetImage: Image to store raytraced result in
       */
     void injectRTX(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage = nullptr);
+    void setDusklightBloom(const DusklightBloomState& state);
     void endFrame(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage = nullptr, bool callInjectRtx = true);
 
     void onPresent(Rc<DxvkImage> targetImage = nullptr);
@@ -245,6 +247,8 @@ namespace dxvk {
     InternalUpscaler m_previousUpscaler = InternalUpscaler::None;
 
     uint32_t m_frameLastInjected = kInvalidFrameIndex;
+    DusklightBloomState m_dusklightBloom;
+    uint32_t m_dusklightBloomFrame = kInvalidFrameIndex;
     uint32_t m_firstRaytracedFrameId = kInvalidFrameIndex;
     uint32_t m_lastMetricsFrameId = kInvalidFrameIndex;
     float m_metricsGpuIdleTimeMs = 0.0f;

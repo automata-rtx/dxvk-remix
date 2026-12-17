@@ -21,14 +21,20 @@
 */
 #include "rtx_context.h"
 #include "rtx_bloom.h"
+#include "rtx_dusklight_bloom.h"
 #include "dxvk_device.h"
 #include "dxvk_scoped_annotation.h"
 #include "rtx_render/rtx_shader_manager.h"
 #include "rtx/pass/bloom/bloom.h"
+#include "rtx/pass/bloom/dusklight_bloom.h"
 
+#include <algorithm>
+#include <cmath>
 #include <rtx_shaders/bloom_downsample.h>
 #include <rtx_shaders/bloom_upsample.h>
 #include <rtx_shaders/bloom_composite.h>
+#include <rtx_shaders/dusklight_bloom_extract.h>
+#include <rtx_shaders/dusklight_bloom.h>
 #include "rtx_imgui.h"
 
 namespace dxvk {
@@ -75,6 +81,26 @@ namespace dxvk {
     };
 
     PREWARM_SHADER_PIPELINE(CompositeShader);
+
+    class DusklightBloomExtractShader : public ManagedShader {
+      SHADER_SOURCE(DusklightBloomExtractShader, VK_SHADER_STAGE_COMPUTE_BIT, dusklight_bloom_extract)
+      PUSH_CONSTANTS(DusklightBloomExtractArgs)
+      BEGIN_PARAMETER()
+        TEXTURE2D(DUSKLIGHT_BLOOM_INPUT)
+        RW_TEXTURE2D(DUSKLIGHT_BLOOM_OUTPUT)
+      END_PARAMETER()
+    };
+    PREWARM_SHADER_PIPELINE(DusklightBloomExtractShader);
+
+    class DusklightBloomShader : public ManagedShader {
+      SHADER_SOURCE(DusklightBloomShader, VK_SHADER_STAGE_COMPUTE_BIT, dusklight_bloom)
+      PUSH_CONSTANTS(DusklightBloomArgs)
+      BEGIN_PARAMETER()
+        SAMPLER2D(DUSKLIGHT_BLOOM_INPUT)
+        RW_TEXTURE2D(DUSKLIGHT_BLOOM_OUTPUT)
+      END_PARAMETER()
+    };
+    PREWARM_SHADER_PIPELINE(DusklightBloomShader);
   }
   
   DxvkBloom::DxvkBloom(DxvkDevice* device): RtxPass(device), m_vkd(device->vkd()) {
@@ -207,6 +233,106 @@ namespace dxvk {
     ctx->bindResourceSampler(BLOOM_COMPOSITE_BLOOM, linearSampler);
     ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader::getShader());
     ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
+  }
+
+  void DxvkBloom::dispatchDusklight(
+    Rc<RtxContext> ctx,
+    Rc<DxvkSampler> linearSampler,
+    const Resources::Resource& inOutColorBuffer,
+    const DusklightBloomState& state) {
+    if (!state.needsComposite()) {
+      return;
+    }
+
+    ScopedGpuProfileZone(ctx, "Dusklight Bloom");
+    ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
+    const VkExtent3D target = inOutColorBuffer.image->info().extent;
+    const bool dusk = state.getMode() == DusklightBloomMode::Dusk;
+    DusklightBloomArgs args = {};
+    args.dusk = dusk;
+    args.glow = state.glowEnabled();
+    args.softBlend = state.soft();
+    args.blendRGBA = state.blendRGBA;
+    args.monoRGBA = state.monoRGBA;
+
+    auto filter = [&](uint32_t operation, const Resources::Resource& src,
+                      const Resources::Resource& dst, float weight = 0.f) {
+      const VkExtent3D extent = dst.image->info().extent;
+      args.outputSize = { extent.width, extent.height };
+      args.operation = operation;
+      args.weight = weight;
+      ctx->pushConstants(0, sizeof(args), &args);
+      ctx->bindResourceView(DUSKLIGHT_BLOOM_INPUT, src.view, nullptr);
+      ctx->bindResourceSampler(DUSKLIGHT_BLOOM_INPUT, linearSampler);
+      ctx->bindResourceView(DUSKLIGHT_BLOOM_OUTPUT, dst.view, nullptr);
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, DusklightBloomShader::getShader());
+      const auto groups = util::computeBlockCount(extent, VkExtent3D{ 16, 16, 1 });
+      ctx->dispatch(groups.width, groups.height, 1);
+    };
+
+    if (args.glow) {
+      // Anchor the two filters to GC and 1080p Dusk respectively. Keep the
+      // full scene sharp and the halo footprint independent of upscaling.
+      const float aspect = float(target.width) / float(target.height);
+      const uint32_t referenceHeight = dusk ? 1080u : 448u;
+      const uint32_t seedHeight = referenceHeight / 2;
+      const uint32_t seedWidth = std::clamp(uint32_t(std::round(seedHeight * aspect)), 1u, 8192u);
+      const uint32_t levels = dusk ? DuskLevels : 2u;
+      if (!m_gameSeed.isValid() || m_gameSeed.image->info().extent.width != seedWidth ||
+          m_gameSeed.image->info().extent.height != seedHeight) {
+        Rc<DxvkContext> deviceCtx = ctx;
+        VkExtent3D extent{ seedWidth, seedHeight, 1 };
+        auto allocate = [&](const char* name) {
+          return Resources::createImageResource(deviceCtx, name, extent, VK_FORMAT_R16G16B16A16_SFLOAT);
+        };
+        m_gameSeed = allocate("Dusklight bloom seed");
+        for (uint32_t i = 0; i < DuskLevels; ++i) {
+          extent.width = std::max(1u, extent.width / 2);
+          extent.height /= 2;
+          m_gameDown[i] = i < levels ? allocate("Dusklight bloom reduction") : Resources::Resource{};
+          // Classic's second ring writes directly back over the first.
+          m_gameRing[i] = (dusk || i == 0) ? allocate("Dusklight bloom ring") : Resources::Resource{};
+        }
+      }
+
+      DusklightBloomExtractArgs extract = {};
+      extract.sourceSize = { target.width, target.height };
+      extract.seedSize = { seedWidth, seedHeight };
+      extract.threshold = float(state.params & 255u) / 255.f;
+      ctx->pushConstants(0, sizeof(extract), &extract);
+      ctx->bindResourceView(DUSKLIGHT_BLOOM_INPUT, inOutColorBuffer.view, nullptr);
+      ctx->bindResourceView(DUSKLIGHT_BLOOM_OUTPUT, m_gameSeed.view, nullptr);
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, DusklightBloomExtractShader::getShader());
+      ctx->dispatch(util::ceilDivide(seedWidth, 8u), util::ceilDivide(seedHeight, 8u), 1);
+
+      const float radius = float((state.params >> 8) & 255u) * (448.f / float(referenceHeight)) / 6400.f;
+      args.radius = { radius * (608.f / 448.f) / aspect, radius };
+      const float density = float((state.params >> 16) & 255u);
+      args.gain = dusk
+        ? std::floor(255.f * std::pow(16.f * density / 255.f, 0.2f) / 8.f) / 255.f
+        : density / 255.f;
+
+      for (uint32_t i = 0; i < levels; ++i) {
+        filter(kBloomReduce, i == 0 ? m_gameSeed : m_gameRing[i - 1], m_gameDown[i]);
+        if (!dusk && i == 1) {
+          filter(kBloomClassicMix, m_gameDown[i], m_gameRing[0], std::floor(64.f * state.multiplier) / 255.f);
+        } else {
+          filter(kBloomRing, m_gameDown[i], m_gameRing[i]);
+        }
+      }
+
+      if (dusk) {
+        // The port applies the user multiplier to the return path only.
+        for (uint32_t i = DuskLevels - 1; i > 0; --i) {
+          const float weight = std::pow(0.25f * state.multiplier, 1.f / float(i + 1));
+          filter(kBloomDuskAdd, m_gameRing[i], m_gameRing[i - 1], std::floor(255.f * weight) / 255.f);
+        }
+      }
+    }
+
+    // A mono-only frame needs no pyramid. DXVK supplies a dummy descriptor
+    // if the ring does not exist and the shader skips sampling it.
+    filter(kBloomCompose, m_gameRing[0], inOutColorBuffer);
   }
 
   void DxvkBloom::createTargetResource(Rc<DxvkContext>& ctx, const VkExtent3D& targetExtent) {

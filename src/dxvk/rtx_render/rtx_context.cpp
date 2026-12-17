@@ -509,6 +509,11 @@ namespace dxvk {
   }
 #endif
 
+  void RtxContext::setDusklightBloom(const DusklightBloomState& state) {
+    m_dusklightBloom = state;
+    m_dusklightBloomFrame = m_device->getCurrentFrameId();
+  }
+
   // Hooked into D3D9 presentImage (same place HUD rendering is)
   void RtxContext::injectRTX(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage) {
     ScopedCpuProfileZone();
@@ -815,12 +820,30 @@ namespace dxvk {
 
         const bool dlssNrEnabled = dispatchDlssNR(rtOutput);
 
-        dispatchBloom(rtOutput);
+        // An explicit Off or a palette with no glow still owns this frame's bloom.
+        const bool gameBloom = m_dusklightBloom.getMode() != DusklightBloomMode::Invalid
+                            && m_dusklightBloomFrame == m_device->getCurrentFrameId();
+        if (!gameBloom) {
+          dispatchBloom(rtOutput);
+        }
 
         // Motion blur runs before tonemapping while the image is still in linear HDR space.
         dispatchPostFxMotionBlur(rtOutput);
 
         dispatchToneMapping(rtOutput, !dlssNrEnabled);
+
+        // The GX filter expects bounded display colours. Leave debug and HDR output alone.
+        if (gameBloom && m_dusklightBloom.needsComposite()
+            && m_common->metaDebugView().debugViewIdx() == DEBUG_VIEW_DISABLED
+            && (m_common->metaLocalToneMapping().isActive()
+                || (RtxOptions::tonemappingMode() == TonemappingMode::Global
+                    && DxvkToneMapping::tonemappingEnabled() && !DxvkToneMapping::tuningMode()))) {
+          this->spillRenderPass(false);
+          this->unbindComputePipeline();
+          m_common->metaBloom().dispatchDusklight(this,
+            getResourceManager().getSampler(VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE),
+            rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite), m_dusklightBloom);
+        }
 
         // Lens effects (chromatic aberration, vignette) run AFTER tonemapping. They are
         // display-space artifacts so they operate on post-tonemap LDR data.
@@ -940,6 +963,9 @@ namespace dxvk {
       // Fallback inject (is a no-op if already injected this frame, or no valid RT scene)
       injectRTX(cachedReflexFrameId, targetImage);
     }
+
+    // Keep the snapshot through any camera retry and the fallback injection above.
+    m_dusklightBloom = {};
 
     // Sky draws still waiting for a main camera must not leak into the next frame.
     m_delayedRayTracedSky.clear();

@@ -70,6 +70,7 @@ namespace {
   using PFN_writeRemixCategoriesSchemaUsda           = bool(*)(const char*);
   using PFN_remixinternal_GetDlssNeuralRenderingStatus = int(*)();
   using PFN_remixinternal_SetAovRequests = remixapi_ErrorCode(REMIXAPI_CALL*)(uint32_t, uint32_t);
+  using PFN_DusklightBloomV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, DWORD, DWORD, DWORD, DWORD, float);
 
   struct ShimExports {
     PFN_D3DPERF_BeginEvent                       D3DPERF_BeginEvent = nullptr;
@@ -100,6 +101,7 @@ namespace {
     PFN_writeRemixCategoriesSchemaUsda           writeRemixCategoriesSchemaUsda = nullptr;
     PFN_remixinternal_GetDlssNeuralRenderingStatus remixinternal_GetDlssNeuralRenderingStatus = nullptr;
     PFN_remixinternal_SetAovRequests remixinternal_SetAovRequests = nullptr;
+    PFN_DusklightBloomV1 DusklightBloomV1 = nullptr;
     PFN_remixapi_dxvk_CopyRenderingOutput remixinternal_QueueAovCopy = nullptr;
   };
 
@@ -185,6 +187,8 @@ namespace {
     LOAD_SHIM_EXPORT(remixinternal_GetDlssNeuralRenderingStatus);
     g_shimExports.remixinternal_SetAovRequests = reinterpret_cast<PFN_remixinternal_SetAovRequests>(
       GetProcAddress(g_shimModule, "remixinternal_SetAovRequests"));
+    g_shimExports.DusklightBloomV1 = reinterpret_cast<PFN_DusklightBloomV1>(
+      GetProcAddress(g_shimModule, "DusklightBloomV1"));
     g_shimExports.remixinternal_QueueAovCopy = reinterpret_cast<PFN_remixapi_dxvk_CopyRenderingOutput>(
       GetProcAddress(g_shimModule, "remixinternal_QueueAovCopy"));
 #undef LOAD_SHIM_EXPORT
@@ -301,6 +305,12 @@ extern "C" {
     return shim().remixapi_InitializeLibrary
       ? shim().remixapi_InitializeLibrary(info, out_result)
       : REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+  }
+
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightBloomV1(
+      IDirect3DDevice9* device, DWORD mode, DWORD params, DWORD blendRGBA, DWORD monoRGBA, float multiplier) {
+    const auto submit = shim().DusklightBloomV1;
+    return submit ? submit(device, mode, params, blendRGBA, monoRGBA, multiplier) : E_NOTIMPL;
   }
 
   REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixinternal_SetAovRequests(uint32_t raw, uint32_t coverage) {

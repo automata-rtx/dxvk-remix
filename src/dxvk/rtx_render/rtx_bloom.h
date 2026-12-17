@@ -28,6 +28,7 @@
 namespace dxvk {
 
   class DxvkDevice;
+  struct DusklightBloomState;
 
   class DxvkBloom: public RtxPass {
     
@@ -44,6 +45,12 @@ namespace dxvk {
       Rc<RtxContext> ctx,
       Rc<DxvkSampler> linearSampler,
       const Resources::Resource& inOutColorBuffer);
+
+    void dispatchDusklight(
+      Rc<RtxContext> ctx,
+      Rc<DxvkSampler> linearSampler,
+      const Resources::Resource& inOutColorBuffer,
+      const DusklightBloomState& state);
 
     void showImguiSettings();
 
@@ -77,6 +84,13 @@ namespace dxvk {
     constexpr static int MaxBloomSteps = 8;
     // Each image is 1/2 resolution of the previous.
     Resources::Resource m_bloomBuffer[MaxBloomSteps] = {};
+
+    // The game path can run with stock HDR bloom inactive. Allocate on first
+    // use and track the virtual grid separately from target and DLSS resizes.
+    static constexpr uint32_t DuskLevels = 5;
+    Resources::Resource m_gameSeed;
+    Resources::Resource m_gameDown[DuskLevels];
+    Resources::Resource m_gameRing[DuskLevels];
 
     RTX_OPTION_ENV("rtx.bloom", bool, enable, true, "RTX_BLOOM_ENABLE", "Enable bloom - glowing halos around intense, bright areas.");
     RTX_OPTION("rtx.bloom", float, burnIntensity, 1.0f, "Amount of bloom to add to the final image.");
