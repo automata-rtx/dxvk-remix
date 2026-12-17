@@ -34,6 +34,13 @@ RWTexture2D<uint> PrimarySkyAttenuation;
 layout(r32ui, binding = GBUFFER_BINDING_VIEW_DISTANCE_FOREGROUND_OUTPUT)
 RWTexture2D<uint> ViewDistanceForeground;
 
+layout(binding = GBUFFER_BINDING_DUSKLIGHT_FOG_TABLE)
+ByteAddressBuffer DusklightFogTable;
+
+// Dense, premultiplied display-code RGB and GX fog weight for the pre-bloom composite.
+layout(rgba8, binding = GBUFFER_BINDING_DUSKLIGHT_FOG_OUTPUT)
+RWTexture2D<float4> DusklightFogOutput;
+
 // Inputs
 
 layout(binding = GBUFFER_BINDING_LINEAR_WRAP_SAMPLER)

@@ -32,6 +32,11 @@ test_env.append('PATH', nrc_dll_path, nrd_lib_path, join_paths(usd_lib_path, 'bi
 
 tests = []
 
+exe = executable('test_dusklight_fog_transport', files('test_dusklight_fog_transport.cpp'),
+  win_subsystem : 'console', override_options : ['cpp_std='+dxvk_cpp_std])
+test('test_dusklight_fog_transport', exe, env : test_env)
+tests += exe
+
 if get_option('enable_draw_diagnostics')
   exe = executable('test_draw_diagnostics', files('test_draw_diagnostics.cpp'),
     win_subsystem : 'console', override_options : ['cpp_std='+dxvk_cpp_std])

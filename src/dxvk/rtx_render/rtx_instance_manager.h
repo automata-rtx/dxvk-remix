@@ -66,6 +66,8 @@ struct AssetReplacer;
 class RtInstance {
 public:
   RtSurface surface;
+  DusklightFogV1Data dusklightFog {};
+  uint32_t dusklightFogFrame = kInvalidFrameIndex;
 
   RtInstance() = delete;
   RtInstance(const uint64_t id, uint32_t instanceVectorId);

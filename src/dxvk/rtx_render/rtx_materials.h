@@ -1989,6 +1989,9 @@ enum class TextureFactorFade : uint8_t {
 
 // Note: For use with "Legacy" D3D9 material information
 struct LegacyMaterialData {
+  static constexpr float kDusklightWaterV1 = -0x445701;
+  bool isDusklightWater() const { return getLegacyMaterial().Emissive.a == kDusklightWaterV1; }
+
   static OpaqueMaterialData createDefault();
 
   LegacyMaterialData()

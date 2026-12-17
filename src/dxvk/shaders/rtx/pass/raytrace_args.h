@@ -469,6 +469,11 @@ struct RaytraceArgs {
   // authored at the original size, such as subsurface radii.
   float viewModelDistanceScale;
 
+  uint enableDusklightFog;
+  uint dusklightReserved0;
+  uint dusklightReserved1;
+  uint dusklightReserved2;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

@@ -27,6 +27,7 @@
 #include "rtx_render/rtx_shader_manager.h"
 #include "rtx/pass/bloom/bloom.h"
 #include "rtx/pass/bloom/dusklight_bloom.h"
+#include "rtx/pass/bloom/dusklight_fog.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,7 @@
 #include <rtx_shaders/bloom_composite.h>
 #include <rtx_shaders/dusklight_bloom_extract.h>
 #include <rtx_shaders/dusklight_bloom.h>
+#include <rtx_shaders/dusklight_fog.h>
 #include "rtx_imgui.h"
 
 namespace dxvk {
@@ -101,6 +103,19 @@ namespace dxvk {
       END_PARAMETER()
     };
     PREWARM_SHADER_PIPELINE(DusklightBloomShader);
+
+    class DusklightFogShader : public ManagedShader {
+      SHADER_SOURCE(DusklightFogShader, VK_SHADER_STAGE_COMPUTE_BIT, dusklight_fog)
+      PUSH_CONSTANTS(DusklightFogArgs)
+      BEGIN_PARAMETER()
+        SAMPLER2D(DUSKLIGHT_FOG_MASK)
+        RW_TEXTURE2D(DUSKLIGHT_FOG_SCENE)
+        TEXTURE2D(DUSKLIGHT_FOG_MOTION)
+        SAMPLER2D(DUSKLIGHT_FOG_PREVIOUS)
+        RW_TEXTURE2D(DUSKLIGHT_FOG_NEXT)
+      END_PARAMETER()
+    };
+    PREWARM_SHADER_PIPELINE(DusklightFogShader);
   }
   
   DxvkBloom::DxvkBloom(DxvkDevice* device): RtxPass(device), m_vkd(device->vkd()) {
@@ -235,16 +250,19 @@ namespace dxvk {
     ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
   }
 
+  void DxvkBloom::releaseFogHistory() {
+    for (auto& image : m_fogHistory)
+      image.reset();
+    m_fogInputExtent = {};
+  }
+
   void DxvkBloom::dispatchDusklight(
     Rc<RtxContext> ctx,
     Rc<DxvkSampler> linearSampler,
     const Resources::Resource& inOutColorBuffer,
-    const DusklightBloomState& state) {
-    if (!state.needsComposite()) {
-      return;
-    }
-
-    ScopedGpuProfileZone(ctx, "Dusklight Bloom");
+    const Resources::RaytracingOutput& rtOutput,
+    const DusklightBloomState& state,
+    bool temporalFog, bool resetHistory) {
     ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
     const VkExtent3D target = inOutColorBuffer.image->info().extent;
     const bool dusk = state.getMode() == DusklightBloomMode::Dusk;
@@ -270,6 +288,50 @@ namespace dxvk {
       ctx->dispatch(groups.width, groups.height, 1);
     };
 
+    // Fog influences the image used for bright-pass extraction, even in
+    // scenes where the game has disabled glow or requested only a mono wash.
+    const auto& fog = rtOutput.m_dusklightFog;
+    if (fog.isValid()) {
+      ScopedGpuProfileZone(ctx, "Dusklight GX fog");
+      const auto input = fog.image->info().extent;
+      const uint32_t frame = ctx->getDevice()->getCurrentFrameId();
+      const uint32_t next = frame & 1u;
+      DusklightFogArgs resolve = {};
+      resolve.inputSize = { input.width, input.height };
+      resolve.outputSize = { target.width, target.height };
+      resolve.temporal = temporalFog;
+      if (temporalFog) {
+        const auto& camera = ctx->getSceneManager().getCamera();
+        float jitter[2];
+        camera.getJittering(jitter);
+        resolve.jitter = { jitter[0], jitter[1] };
+        if (!m_fogHistory[0].isValid() || !(m_fogHistory[0].image->info().extent == target)) {
+          Rc<DxvkContext> deviceCtx = ctx;
+          for (auto& image : m_fogHistory)
+            image = Resources::createImageResource(deviceCtx, "Dusklight fog history", target, VK_FORMAT_R8G8B8A8_UNORM);
+          resetHistory = true;
+        }
+        resolve.historyValid = !resetHistory && !camera.isCameraCut() &&
+          m_fogFrame + 1u == frame && m_fogInputExtent == input;
+        m_fogFrame = frame;
+        m_fogInputExtent = input;
+      }
+      ctx->pushConstants(0, sizeof(resolve), &resolve);
+      ctx->bindResourceView(DUSKLIGHT_FOG_MASK, fog.view, nullptr);
+      ctx->bindResourceSampler(DUSKLIGHT_FOG_MASK, linearSampler);
+      ctx->bindResourceView(DUSKLIGHT_FOG_SCENE, inOutColorBuffer.view, nullptr);
+      ctx->bindResourceView(DUSKLIGHT_FOG_MOTION, rtOutput.m_primaryScreenSpaceMotionVector.view, nullptr);
+      ctx->bindResourceView(DUSKLIGHT_FOG_PREVIOUS, m_fogHistory[next ^ 1u].view, nullptr);
+      ctx->bindResourceSampler(DUSKLIGHT_FOG_PREVIOUS, linearSampler);
+      ctx->bindResourceView(DUSKLIGHT_FOG_NEXT, m_fogHistory[next].view, nullptr);
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, DusklightFogShader::getShader());
+      const auto groups = util::computeBlockCount(target, VkExtent3D{ 16, 16, 1 });
+      ctx->dispatch(groups.width, groups.height, 1);
+    }
+    if (!state.needsComposite())
+      return;
+
+    ScopedGpuProfileZone(ctx, "Dusklight Bloom");
     if (args.glow) {
       // Anchor the two filters to GC and 1080p Dusk respectively. Keep the
       // full scene sharp and the halo footprint independent of upscaling.
@@ -352,6 +414,7 @@ namespace dxvk {
   }
 
   void DxvkBloom::releaseTargetResource() {
+    releaseFogHistory();
     for (auto& i : m_bloomBuffer) {
       i.reset();
     }

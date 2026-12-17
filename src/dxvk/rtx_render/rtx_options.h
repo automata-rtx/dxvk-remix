@@ -1267,6 +1267,7 @@ namespace dxvk {
     RTX_OPTION("rtx", bool, resetDenoiserHistoryOnSettingsChange, false, "");
 
     RTX_OPTION("rtx", bool, fogIgnoreSky, false, "If true, sky draw calls will be skipped when searching for the D3D9 fog values.")
+    RTX_OPTION("rtx.dusklight", bool, enableGxFog, true, "Composite per-surface GX distance fog before game bloom when Dusklight supplies fog data.")
 
     RTX_OPTION("rtx", float, skyBrightness, 1.f,
                "Sets the brightness of the visible sky and the base brightness for sky lighting and reflections.\n"

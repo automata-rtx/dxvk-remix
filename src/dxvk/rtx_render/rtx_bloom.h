@@ -50,7 +50,11 @@ namespace dxvk {
       Rc<RtxContext> ctx,
       Rc<DxvkSampler> linearSampler,
       const Resources::Resource& inOutColorBuffer,
-      const DusklightBloomState& state);
+      const Resources::RaytracingOutput& rtOutput,
+      const DusklightBloomState& state,
+      bool temporalFog, bool resetHistory);
+
+    void releaseFogHistory();
 
     void showImguiSettings();
 
@@ -91,6 +95,10 @@ namespace dxvk {
     Resources::Resource m_gameSeed;
     Resources::Resource m_gameDown[DuskLevels];
     Resources::Resource m_gameRing[DuskLevels];
+
+    Resources::Resource m_fogHistory[2];
+    VkExtent3D m_fogInputExtent = {};
+    uint32_t m_fogFrame = 0;
 
     RTX_OPTION_ENV("rtx.bloom", bool, enable, true, "RTX_BLOOM_ENABLE", "Enable bloom - glowing halos around intense, bright areas.");
     RTX_OPTION("rtx.bloom", float, burnIntensity, 1.0f, "Amount of bloom to add to the final image.");

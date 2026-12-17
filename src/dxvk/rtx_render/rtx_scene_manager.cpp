@@ -70,13 +70,12 @@ namespace dxvk {
   // Dusklight x64 only. The host saves/restores the material around one ordinary
   // indexed draw. The D3D9 frontend already snapshots it into LegacyMaterialData.
   // No pending "next draw" state can escape a rejected draw or a command list.
-  static constexpr float kDusklightWaterV1 = -0x445701;
   extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV3(
     IDirect3DDevice9* device, DWORD argb, DWORD opacity, DWORD densityPercent, DWORD scattering) {
     if (!device || opacity > 255 || densityPercent > 300 || scattering > 1)
       return D3DERR_INVALIDCALL;
     D3DMATERIAL9 water = {};
-    water.Emissive.a = kDusklightWaterV1;
+    water.Emissive.a = LegacyMaterialData::kDusklightWaterV1;
     water.Diffuse = { float((argb >> 16) & 255) / 255.f, float((argb >> 8) & 255) / 255.f,
                       float(argb & 255) / 255.f, float(argb >> 24) / 255.f };
     water.Ambient.a = float(opacity) / 255.f;
@@ -93,10 +92,6 @@ namespace dxvk {
   extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV1(
     IDirect3DDevice9* device, DWORD argb, DWORD opacity) {
     return DusklightWaterV2(device, argb, opacity, 100);
-  }
-
-  static bool isDusklightWater(const LegacyMaterialData& legacy) {
-    return legacy.getLegacyMaterial().Emissive.a == kDusklightWaterV1;
   }
 
   // Compute a hash that can be used to check if an external draw is identical to the previous frame's draw.
@@ -1044,7 +1039,7 @@ namespace dxvk {
     auto legacyMaterialIdentityHash = input.getMaterialData().computeIdentityHash();
     // The normal preserve key deliberately excludes D3DMATERIAL9. Palette
     // changes must refresh water without changing its replacement lookup key.
-    if (isDusklightWater(input.getMaterialData())) {
+    if (input.getMaterialData().isDusklightWater()) {
       const auto& water = input.getMaterialData().getLegacyMaterial();
       legacyMaterialIdentityHash = XXH3_64bits_withSeed(&water, sizeof(water), legacyMaterialIdentityHash);
     }
@@ -1171,7 +1166,7 @@ namespace dxvk {
     // Explicit materials, mods and ray portals retain priority. Texture 0 is
     // the original asset. Texture 1, when present, is a linear octahedral normal.
     const auto& legacy = input.getMaterialData();
-    if (isDusklightWater(legacy)) {
+    if (legacy.isDusklightWater()) {
       const auto& water = legacy.getLegacyMaterial();
       const auto& c = water.Diffuse;
       // Artistic approximation. C1.a raises the opacity floor and K3.a

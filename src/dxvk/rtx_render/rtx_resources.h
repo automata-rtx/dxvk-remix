@@ -318,6 +318,8 @@ namespace dxvk
       Resource m_primaryWorldShadingNormalDense;
       Resource m_primaryPerceptualRoughness;
       Resource m_primaryLinearViewZ;
+      // Render-resolution GX fog, retained through denoising and upscaling.
+      Resource m_dusklightFog;
       Resource m_primaryDepth;
       Resource m_primaryAlbedo;
       AliasedResource m_primaryBaseReflectivity;

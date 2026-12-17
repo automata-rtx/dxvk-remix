@@ -99,6 +99,10 @@ namespace dxvk {
     if (m_surfaceBuffer != nullptr) {
       m_clearedBuffers.push_back(std::move(m_surfaceBuffer));
     }
+    if (m_dusklightFogBuffer != nullptr) {
+      m_clearedBuffers.push_back(std::move(m_dusklightFogBuffer));
+    }
+    m_dusklightFogFrame = kInvalidFrameIndex;
     m_device->getCommon()->metaPointInstancerSystem().clear(m_clearedBuffers);
     m_vkInstanceBuffer = nullptr;
     m_surfaceBuffer = nullptr;
@@ -2017,8 +2021,14 @@ namespace dxvk {
     std::swap(currIndex, prevIndex);
   }
 
+  const Rc<DxvkBuffer>& AccelManager::getDusklightFogBuffer() const {
+    static const Rc<DxvkBuffer> empty;
+    return m_dusklightFogFrame == m_device->getCurrentFrameId() ? m_dusklightFogBuffer : empty;
+  }
+
   void AccelManager::uploadSurfaceData(Rc<DxvkContext> ctx) {
     ScopedCpuProfileZone();
+    m_dusklightFogFrame = kInvalidFrameIndex;
     if (m_reorderedSurfaces.empty()) {
       return;
     }
@@ -2049,10 +2059,18 @@ namespace dxvk {
     std::size_t dataOffset = 0;
     surfacesGPUData.resize(surfacesGPUSize);
     const uint64_t timeUs = GlobalTime::get().absoluteTimeUs();
+    const uint32_t frameId = m_device->getCurrentFrameId();
+    const bool collectFog = RtxOptions::enableGxFog();
+    m_dusklightFogTable.reset(uint32_t(m_reorderedSurfaces.size()));
 
     for (uint32_t i = 0; i < m_reorderedSurfaces.size(); ++i) {
       const auto& currentInstance = *m_reorderedSurfaces[i];
       RtSurface& currentSurface = m_reorderedSurfaces[i]->surface;
+
+      // Collect after BLAS reordering, even on the unchanged-scene path. A
+      // retained anti-culled surface may have no corresponding draw this frame.
+      if (collectFog && currentInstance.dusklightFogFrame == frameId && currentInstance.dusklightFog.type)
+        m_dusklightFogTable.set(i, currentInstance.dusklightFog);
 
       // For PointInstancer entries beyond the first, do nothing.  The GPU culling shader will 
       // patch per-instance transforms and set per-instance customInstanceIndex later.
@@ -2073,6 +2091,23 @@ namespace dxvk {
       if (prevIdx != SURFACE_INDEX_INVALID) {
         maxPreviousSurfaceIndex = std::max(maxPreviousSurfaceIndex, prevIdx);
       }
+    }
+
+    const auto& fogWords = m_dusklightFogTable.words();
+    if (!fogWords.empty()) {
+      const size_t size = fogWords.size() * sizeof(uint32_t);
+      if (!m_dusklightFogBuffer.ptr() || size > m_dusklightFogBuffer->info().size) {
+        DxvkBufferCreateInfo fogInfo;
+        fogInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        fogInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                         VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+        fogInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        fogInfo.size = align(size, kBufferAlignment);
+        m_dusklightFogBuffer = m_device->createBuffer(fogInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+          DxvkMemoryStats::Category::RTXAccelerationStructure, "Dusklight GX fog");
+      }
+      ctx->writeToBuffer(m_dusklightFogBuffer, 0, size, fogWords.data());
+      m_dusklightFogFrame = frameId;
     }
 
     // The GPU's SharedSurfaceIndex texture may reference any surface index from the

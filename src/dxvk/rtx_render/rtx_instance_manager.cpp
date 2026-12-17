@@ -166,7 +166,7 @@ namespace dxvk {
   namespace {
     template<int RtInstanceSize> struct CheckRtInstanceSize {
       // The second line of the build error should contain the new size of RtInstance in the template argument, i.e. `dxvk::CheckRtInstanceSize<newSize>`
-      static_assert(RtInstanceSize == 840,"RtInstance size has changed. Fix the copy constructor above this message, then update the expected size.");
+      static_assert(RtInstanceSize == 920,"RtInstance size has changed. Fix the copy constructor above this message, then update the expected size.");
     };
     CheckRtInstanceSize<sizeof(RtInstance)> _rtInstanceSizeTest;
   }
@@ -207,6 +207,8 @@ namespace dxvk {
 
   void RtInstance::copyInstanceDataFrom(const RtInstance& src) {
     surface = src.surface;
+    dusklightFog = src.dusklightFog;
+    dusklightFogFrame = src.dusklightFogFrame;
 
     m_seenCameraTypes = src.m_seenCameraTypes;
     m_materialType = src.m_materialType;
@@ -1581,6 +1583,18 @@ namespace dxvk {
     // is drawn with a given camera each frame.
     const bool isNewCameraTypeThisFrame =
         instance.registerCamera(drawCall.cameraType, m_device->getCurrentFrameId());
+
+    // Both dynamic and preserved draws arrive here, including replacement meshes.
+    // A camera's first draw owns the instance just as it does for transforms.
+    if (isNewCameraTypeThisFrame && drawCall.cameraType == CameraType::Main) {
+      instance.dusklightFog = drawCall.dusklightFog;
+      // Mark only the internal copy. The V1 wire format accepts untagged GX modes only.
+      if (instance.dusklightFog.type && drawCall.getMaterialData().isDusklightWater()) {
+        instance.dusklightFog.type |= 0x80000000u;
+        instance.surface.tFactor = drawCall.getMaterialData().tFactor;
+      }
+      instance.dusklightFogFrame = m_device->getCurrentFrameId();
+    }
 
     // Re-register view-model candidates every frame; m_viewModelCandidates is cleared in
     // onFrameEnd, and createViewModelInstances() iterates the list later in the frame.

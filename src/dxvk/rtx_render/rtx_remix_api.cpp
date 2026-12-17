@@ -2563,6 +2563,23 @@ namespace {
 
 extern "C"
 {
+  // Aurora changes the active record during D3D9 replay. Copy it before D3D9Rtx
+  // queues the next draw, independently of the API command-stream callbacks.
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightFogV1(
+      IDirect3DDevice9* device, const dxvk::DusklightFogV1Data* fog) {
+    if (!device)
+      return E_INVALIDARG;
+    std::lock_guard lock { s_mutex };
+    auto* remixDevice = tryAsDxvk();
+    if (device != remixDevice)
+      return D3DERR_INVALIDCALL;
+
+    auto deviceLock = remixDevice->LockDevice();
+    const bool valid = !fog || fog->valid();
+    remixDevice->RTX().SetDusklightFog(valid && fog ? *fog : dxvk::DusklightFogV1Data {});
+    return valid ? S_OK : E_INVALIDARG;
+  }
+
   // Optional x64 host extension. Queue the snapshot with the draws that can trigger injection.
   REMIXAPI HRESULT REMIXAPI_CALL DusklightBloomV1(
       IDirect3DDevice9* device, DWORD mode, DWORD params, DWORD blendRGBA, DWORD monoRGBA, float multiplier) {

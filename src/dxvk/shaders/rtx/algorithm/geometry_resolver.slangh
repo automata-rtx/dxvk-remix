@@ -2265,6 +2265,72 @@ void updateSharcOnGBufferHit(
 #endif
 }
 
+#if !defined(GBUFFER_PSR) && !GBUFFER_FEATURE_LEAN
+// Surface-indexed byte offsets precede the deduplicated GX states. A zero offset disables fog.
+// Keep Aurora's perspective projection even when Remix adjusts the camera clipping planes.
+void storeDusklightFog(uvec2 pixel, uint surfaceIndex, float linearViewZ, bool translucent, uint textureFactor)
+{
+  const uint base = DusklightFogTable.Load(surfaceIndex * 4u);
+  if (base == 0u)
+    return;
+
+  // Only water explicitly paired with a GX colour layer can fog a translucent hit.
+  // The marker is internal to the surface table, outside the GX mode bits.
+  const uint taggedMode = DusklightFogTable.Load(base);
+  if (((taggedMode & 0x80000000u) != 0u) != translucent)
+    return;
+  const uint mode = taggedMode & 0x7fffffffu;
+  const uint rgb = DusklightFogTable.Load(base + 4u);
+  const float a = asfloat(DusklightFogTable.Load(base + 8u));
+  const float bMinusP = asfloat(DusklightFogTable.Load(base + 12u));
+  const float negQ = asfloat(DusklightFogTable.Load(base + 16u));
+  const float c = asfloat(DusklightFogTable.Load(base + 20u));
+  const float xScale = asfloat(DusklightFogTable.Load(base + 24u));
+  const float xBias = asfloat(DusklightFogTable.Load(base + 28u));
+
+  // z = P + Q / viewZ. Reorder a / (b - z) to avoid subtracting near-equal depths on distant hits.
+  const float viewZ = abs(linearViewZ);
+  const float denominator = bMinusP * viewZ + negQ;
+  if (denominator == 0.0f)
+    return;
+  float fogBase = a * viewZ / denominator;
+  if (xScale != 0.0f)
+  {
+    const float x = (float(pixel.x) + 0.5f) / float(cb.camera.resolution.x) * xScale + xBias;
+    const float rangeIndex = saturate(1.0f - abs(x)) * 9.0f;
+    const uint lo = uint(rangeIndex);
+    const uint hi = min(lo + 1u, 9u);
+    const float k0 = asfloat(DusklightFogTable.Load(base + 32u + 4u * lo));
+    const float k1 = asfloat(DusklightFogTable.Load(base + 32u + 4u * hi));
+    const float k = max(lerp(k0, k1, rangeIndex - float(lo)), 1.0e-6f);
+    fogBase *= sqrt(x * x + k * k) / k;
+  }
+
+  const float f = saturate(fogBase - c);
+  const float inverse = 1.0f - f;
+  float weight;
+  switch (mode)
+  {
+    case 2u: weight = f; break;
+    case 4u: weight = 1.0f - exp2(-8.0f * f); break;
+    case 5u: weight = 1.0f - exp2(-8.0f * f * f); break;
+    case 6u: weight = exp2(-8.0f * inverse); break;
+    case 7u: weight = exp2(-8.0f * inverse * inverse); break;
+    default: return;
+  }
+  const float3 color = float3(rgb >> 16u, (rgb >> 8u) & 255u, rgb & 255u) / 255.0f;
+  float4 mask = float4(color * weight, weight);
+  if (translucent)
+  {
+    // The traced interface replaces two GX draws. Put the colour layer
+    // under the atmosphere, leaving its uncovered fraction path traced.
+    const float4 murk = unorm4x8ToFloat4x32(textureFactor).bgra;
+    mask += float4(murk.rgb, 1.f) * (murk.a * (1.f - weight));
+  }
+  DusklightFogOutput[pixel] = mask;
+}
+#endif
+
 void geometryResolverVertex(
   EmptyExtraArgs extraArgs, RayHitInfo rayHitInfo,
   inout GeometryResolverState geometryResolverState)
@@ -2737,6 +2803,21 @@ void geometryResolverVertex(
   const VirtualHitProjection projection = geometryResolverProjectHit(
     geometryResolverState.pixelCoordinate, geometryResolverState.accumulatedHitDistance, virtualMotion,
     surfaceInteraction, polymorphicSurfaceMaterialInteraction);
+
+#if !defined(GBUFFER_PSR) && !GBUFFER_FEATURE_LEAN
+  // Preserve the camera hit before reflection/transmission or render-target replacement.
+  // The full pass resolves every pixel even if only a subset gets a compacted lighting slot.
+  const bool fogOpaque = rayInteraction.materialType == surfaceMaterialTypeOpaque &&
+      (surface.isFullyOpaque || surface.isBlendingDisabled) && !surface.isAnimatedWater;
+  const bool fogTranslucent = rayInteraction.materialType == surfaceMaterialTypeTranslucent;
+  if (cb.enableDusklightFog && (fogOpaque || fogTranslucent) &&
+      !surface.isParticle && !surface.isDecal && !surface.isMatte &&
+      !isRaytracedRenderTarget && !rayInteraction.isViewModel && !geometryResolverState.directionAltered)
+  {
+    storeDusklightFog(geometryResolverState.pixelCoordinate, rayInteraction.surfaceIndex,
+                      projection.linearViewZ, fogTranslucent, surface.tFactor);
+  }
+#endif
 
   const bool writeFirstHitForPSRPrepare =
 #if GBUFFER_FEATURE_INLINE_PSR_SAMPLING
@@ -3795,6 +3876,10 @@ void geometryResolver(ivec2 pixelCoordinate) {
   }
 
 #ifndef GBUFFER_PSR
+  // Covers sky, excluded layers and rays exhausting the interaction budget before a hit.
+  if (!GBUFFER_FEATURE_LEAN && cb.enableDusklightFog)
+    DusklightFogOutput[pixelCoordinate] = float4(0.0f);
+
   if (GBUFFER_FEATURE_OBJECT_PICKING && (cb.enableObjectPicking != 0 || cb.enableFirstHitSurfaceIndex))
   {
     // In ray generation, clean up object picking buffer before writing

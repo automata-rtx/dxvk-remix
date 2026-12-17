@@ -20,6 +20,7 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include "rtx_pathtracer_gbuffer.h"
+#include "rtx_scene_manager.h"
 #include "dxvk_device.h"
 #include "rtx_shader_manager.h"
 #include "rtx_options.h"
@@ -192,6 +193,9 @@ namespace dxvk {
         RW_TEXTURE2D(GBUFFER_BINDING_SPARSE_GUIDE_LINEAR_VIEW_Z_OUTPUT)
         RW_TEXTURE2D(GBUFFER_BINDING_SPARSE_LAYER_TRANSMITTANCE_OUTPUT)
         RW_TEXTURE2D(GBUFFER_BINDING_SPARSE_PSR_TRANSMITTANCE_OUTPUT)
+
+        STRUCTURED_BUFFER(GBUFFER_BINDING_DUSKLIGHT_FOG_TABLE)
+        RW_TEXTURE2D(GBUFFER_BINDING_DUSKLIGHT_FOG_OUTPUT)
 
         RW_STRUCTURED_BUFFER(GBUFFER_BINDING_NRC_QUERY_PATH_INFO_OUTPUT)
         RW_STRUCTURED_BUFFER(GBUFFER_BINDING_NRC_TRAINING_PATH_INFO_OUTPUT)
@@ -773,6 +777,9 @@ namespace dxvk {
     ctx->bindResourceView(GBUFFER_BINDING_SHARED_RADIANCE_B_OUTPUT, rtOutput.m_sharedRadianceB.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_PRIMARY_SKY_ATTENUATION_OUTPUT, rtOutput.m_primarySkyAttenuation.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_VIEW_DISTANCE_FOREGROUND_OUTPUT, rtOutput.m_viewDistanceForeground.view, nullptr);
+    const auto& fogTable = ctx->getSceneManager().getAccelManager().getDusklightFogBuffer();
+    ctx->bindResourceBuffer(GBUFFER_BINDING_DUSKLIGHT_FOG_TABLE, fogTable.ptr() ? DxvkBufferSlice(fogTable) : DxvkBufferSlice());
+    ctx->bindResourceView(GBUFFER_BINDING_DUSKLIGHT_FOG_OUTPUT, rtOutput.m_dusklightFog.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_SHARED_INTEGRATION_SURFACE_PDF_OUTPUT, rtOutput.m_sharedIntegrationSurfacePdf.view(Resources::AccessType::Write), nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_SHARED_MATERIAL_DATA0_OUTPUT, rtOutput.m_sharedMaterialData0.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_SHARED_MATERIAL_DATA1_OUTPUT, rtOutput.m_sharedMaterialData1.view, nullptr);

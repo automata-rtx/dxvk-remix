@@ -856,6 +856,7 @@ namespace dxvk {
 
     // Fetch fog state 
     setFogState(m_parent, m_activeDrawCallState.fogState);
+    m_activeDrawCallState.dusklightFog = m_dusklightFog;
 
     // Fetch all the render state and send it to rtx context (textures, transforms, etc.)
     if (!processRenderState()) {
@@ -1531,6 +1532,7 @@ namespace dxvk {
     });
 
     // Reset for the next frame
+    m_dusklightFog = {};
     m_rtxInjectTriggered = false;
 #ifdef RTX_DRAW_DIAGNOSTICS
     drawDiagnostics::endFrame(*this);

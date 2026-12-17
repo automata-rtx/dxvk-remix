@@ -1722,6 +1722,7 @@ namespace dxvk {
     output.m_primaryWorldShadingNormalDense.reset();
     output.m_primaryPerceptualRoughness.reset();
     output.m_primaryLinearViewZ.reset();
+    output.m_dusklightFog.reset();
     output.m_primaryDepth.reset();
     output.m_primaryAlbedo.reset();
     output.m_primaryBaseReflectivity.reset();

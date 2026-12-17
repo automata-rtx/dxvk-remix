@@ -719,6 +719,19 @@ namespace dxvk {
         rtOutput.m_dlfgScreenSpaceMotionVector = rtOutput.m_dlfgScreenSpaceMotionVectorQueue.get();
         rtOutput.m_dlfgDepth = rtOutput.m_dlfgDepthQueue.get();
 
+        // Keep the GX mask independent of the shared surface-index allocation. RR
+        // can reuse that allocation long before the display-space composite.
+        const bool gameFog = RtxOptions::enableGxFog()
+          && getSceneManager().getAccelManager().getDusklightFogBuffer() != nullptr;
+        if (!gameFog) {
+          rtOutput.m_dusklightFog.reset();
+        } else if (!rtOutput.m_dusklightFog.isValid() ||
+                   !(rtOutput.m_dusklightFog.image->info().extent == downscaledExtent)) {
+          auto ctx = Rc<DxvkContext>{ this };
+          rtOutput.m_dusklightFog = Resources::createImageResource(
+            ctx, "Dusklight GX fog", downscaledExtent, VK_FORMAT_R8G8B8A8_UNORM);
+        }
+
         getCommonObjects()->getTextureManager().prepareSamplerFeedback(this);
 
         // Generate ray tracing constant buffer
@@ -813,6 +826,7 @@ namespace dxvk {
         m_common->metaSparseRendering().dispatchTemporalVarianceMap(
           *this, rtOutput, rtOutput.m_finalOutput.view(Resources::AccessType::Read));
 
+        const bool resetFogHistory = m_resetHistory || m_previousUpscaler != m_currentUpscaler;
         m_previousUpscaler = m_currentUpscaler;
 
         RtxDustParticles& dust = m_common->metaDustParticles();
@@ -833,7 +847,12 @@ namespace dxvk {
         dispatchToneMapping(rtOutput, !dlssNrEnabled);
 
         // The GX filter expects bounded display colours. Leave debug and HDR output alone.
-        if (gameBloom && m_dusklightBloom.needsComposite()
+        const bool temporalFog = rtOutput.m_dusklightFog.isValid() &&
+          (m_currentUpscaler == InternalUpscaler::DLSS || m_currentUpscaler == InternalUpscaler::DLSS_RR ||
+           m_currentUpscaler == InternalUpscaler::TAAU || m_currentUpscaler == InternalUpscaler::XeSS);
+        if (!temporalFog)
+          m_common->metaBloom().releaseFogHistory();
+        if ((rtOutput.m_dusklightFog.isValid() || (gameBloom && m_dusklightBloom.needsComposite()))
             && m_common->metaDebugView().debugViewIdx() == DEBUG_VIEW_DISABLED
             && (m_common->metaLocalToneMapping().isActive()
                 || (RtxOptions::tonemappingMode() == TonemappingMode::Global
@@ -842,7 +861,8 @@ namespace dxvk {
           this->unbindComputePipeline();
           m_common->metaBloom().dispatchDusklight(this,
             getResourceManager().getSampler(VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE),
-            rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite), m_dusklightBloom);
+            rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite), rtOutput,
+            gameBloom ? m_dusklightBloom : DusklightBloomState{}, temporalFog, resetFogHistory);
         }
 
         // Lens effects (chromatic aberration, vignette) run AFTER tonemapping. They are
@@ -1528,6 +1548,7 @@ namespace dxvk {
     // TODO: should be a spec.const
     constants.enableObjectPicking = bool { rtOutput.m_primaryObjectPicking.isValid() };
     constants.enableFirstHitSurfaceIndex = rtOutput.m_primaryFirstHitSurfaceIndex.isValid();
+    constants.enableDusklightFog = rtOutput.m_dusklightFog.isValid();
 
     constants.rawAovMask = (rtOutput.m_primaryWorldPositionRaw.isValid() ? kRawAovWorldPosition : 0u)
                         | (rtOutput.m_primaryTexcoordsRaw.isValid() ? kRawAovTexcoords : 0u)

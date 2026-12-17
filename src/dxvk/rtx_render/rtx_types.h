@@ -22,6 +22,7 @@
 #pragma once
 
 #include "rtx_constants.h"
+#include "rtx_dusklight_fog.h"
 #include "rtx_utils.h"
 #include "rtx_materials.h"
 #include "rtx_hashing.h"
@@ -851,6 +852,9 @@ struct DrawCallState {
   const FogState& getFogState() const {
     return fogState;
   }
+
+  // Draw-local presentation state. Deliberately excluded from material and geometry hashes.
+  DusklightFogV1Data dusklightFog {};
 
   const CategoryFlags getCategoryFlags() const {
     return categories;

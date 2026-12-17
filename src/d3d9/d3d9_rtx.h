@@ -148,6 +148,8 @@ namespace dxvk {
       */
     void ResetSwapChain(const D3DPRESENT_PARAMETERS& presentationParameters);
 
+    void SetDusklightFog(const DusklightFogV1Data& fog) { m_dusklightFog = fog; }
+
     /**
       * \brief: Signal that we've reached the end of the frame.
       */
@@ -200,6 +202,7 @@ namespace dxvk {
     AtomicQueue<DrawCallState, kMaxConcurrentDraws> m_drawCallStateQueue;
 
     DrawCallState m_activeDrawCallState;
+    DusklightFogV1Data m_dusklightFog {};
 
     RtxStagingDataAlloc m_rtStagingData;
     D3D9DeviceEx* m_parent;

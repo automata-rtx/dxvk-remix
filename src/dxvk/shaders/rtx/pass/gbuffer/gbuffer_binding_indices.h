@@ -164,6 +164,8 @@
 // Holds the transmittance of the layers in front of the primary surface, which the temporal variance map strips from the RR output.
 #define GBUFFER_BINDING_SPARSE_LAYER_TRANSMITTANCE_OUTPUT                       164
 #define GBUFFER_BINDING_SPARSE_PSR_TRANSMITTANCE_OUTPUT                         165
+#define GBUFFER_BINDING_DUSKLIGHT_FOG_TABLE                                     166
+#define GBUFFER_BINDING_DUSKLIGHT_FOG_OUTPUT                                    167
 
 #define GBUFFER_MIN_BINDING                         GBUFFER_BINDING_LINEAR_WRAP_SAMPLER
 
