@@ -28,6 +28,7 @@
 #include <dxvk_scoped_annotation.h>
 #include "rtx_imgui.h"
 #include "rtx_context.h"
+#include "rtx_sky_compositor.h"
 #include "rtx_options.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_restir_gi_rayquery.h"
@@ -504,7 +505,7 @@ namespace dxvk {
     memcpy(&compositeArgs.rayPortalHitInfos[0], &portalData.rayPortalHitInfos, sizeof(portalData.rayPortalHitInfos));
     memcpy(&compositeArgs.rayPortalHitInfos[maxRayPortalCount], &portalData.previousRayPortalHitInfos, sizeof(portalData.previousRayPortalHitInfos));
 
-    compositeArgs.skyBrightness = RtxOptions::skyBrightness();
+    compositeArgs.skyBrightness = RtxOptions::skyBrightness() * sceneManager.getSkyCompositor().getTwilightSkyScale().visible;
     compositeArgs.skyUseProbeForPrimaryRays = skyUseProbeForPrimaryRays();
 
     const bool sparseRenderingEnabled = rtOutput.m_raytraceArgs.sparseRenderingArgs.mode != SparseRenderingMode::Off;

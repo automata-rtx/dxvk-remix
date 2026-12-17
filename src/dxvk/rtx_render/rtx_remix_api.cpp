@@ -25,6 +25,7 @@
 #include "rtx_asset_data_manager.h"
 #include "rtx_asset_replacer.h"
 #include "rtx_context.h"
+#include "rtx_sky_compositor.h"
 #include "rtx_light_manager.h"
 #include "rtx_objectpicking.h"
 #include "rtx_option.h"
@@ -2605,6 +2606,23 @@ extern "C"
     const bool valid = !fog || fog->valid();
     remixDevice->RTX().SetDusklightFog(valid && fog ? *fog : dxvk::DusklightFogV1Data {});
     return valid ? S_OK : E_INVALIDARG;
+  }
+
+  // Queue the sky state before the first draw that can trigger injection.
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightTwilightSkyV1(IDirect3DDevice9* device, DWORD mode) {
+    using TwilightSky = dxvk::RtxSkyCompositor::TwilightSky;
+    if (!device || mode > static_cast<DWORD>(TwilightSky::Absent)) {
+      return E_INVALIDARG;
+    }
+    std::lock_guard lock { s_mutex };
+    auto* remixDevice = tryAsDxvk();
+    if (device != remixDevice) {
+      return D3DERR_INVALIDCALL;
+    }
+    remixDevice->EmitCs([sky = static_cast<TwilightSky>(mode)](dxvk::DxvkContext* ctx) {
+      static_cast<dxvk::RtxContext*>(ctx)->getSceneManager().getSkyCompositor().setTwilightSky(sky);
+    });
+    return S_OK;
   }
 
   // Optional x64 host extension. Queue the snapshot with the draws that can trigger injection.

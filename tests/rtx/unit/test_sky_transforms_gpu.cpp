@@ -620,6 +620,37 @@ public:
       Color { 0.25f, 0.5f, 0.75f, 1.f });
   }
 
+  void testTwilightSkyState() {
+    using Sky = dxvk::RtxSkyCompositor;
+    auto& compositor = m_context->getSceneManager().getSkyCompositor();
+    const auto* layer = dxvk::RtxOptionLayer::getDerivedLayer();
+    auto& visible = Sky::twilightSkyVisibleObject();
+    auto& lighting = Sky::twilightSkyLightingObject();
+    const float savedVisible = visible();
+    const float savedLighting = lighting();
+    const auto check = [&compositor](float visibleScale, float lightingScale) {
+      const auto scale = compositor.getTwilightSkyScale();
+      if (scale.visible != visibleScale || scale.lighting != lightingScale) {
+        throw std::runtime_error("Unexpected Twilight sky scales");
+      }
+    };
+
+    visible.setImmediately(0.25f, layer);
+    lighting.setImmediately(2.f, layer);
+    compositor.setTwilightSky(Sky::TwilightSky::Present);
+    check(0.25f, 2.f);
+    lighting.setImmediately(0.f, layer);
+    check(0.25f, 0.f);
+    compositor.setTwilightSky(Sky::TwilightSky::Inactive);
+    check(1.f, 1.f);
+    compositor.setTwilightSky(Sky::TwilightSky::Absent);
+    check(0.f, 0.f);
+    m_device->incrementPresentCount();
+    check(1.f, 1.f);
+    visible.setImmediately(savedVisible, layer);
+    lighting.setImmediately(savedLighting, layer);
+  }
+
   std::vector<uint16_t> runApiOnlySkyAcrossFrames() {
     const dxvk::RtxOptionLayer* testLayer =
       dxvk::RtxOptionLayer::getDerivedLayer();
@@ -645,8 +676,13 @@ public:
     m_context->commitExternalLightToRT(lightHandle);
     m_context->rasterizePendingExternalSkyDraws();
     m_device->incrementPresentCount();
+    sceneManager.getSkyCompositor().setTwilightSky(dxvk::RtxSkyCompositor::TwilightSky::Absent);
     m_context->commitExternalLightToRT(lightHandle);
     m_context->rasterizePendingExternalSkyDraws();
+    const auto scale = sceneManager.getSkyCompositor().getTwilightSkyScale();
+    if (scale.visible != 1.f || scale.lighting != 1.f) {
+      throw std::runtime_error("API sky must override Twilight sky suppression");
+    }
     lightManager.removeExternalLight(lightHandle);
 
     dxvk::Rc<dxvk::DxvkContext> context(m_context.ptr());
@@ -1512,6 +1548,7 @@ int main() {
     std::cout << "Begin sky transform GPU tests" << std::endl;
     SkyTransformGpuFixture fixture;
     testSkyLightingMultiplier();
+    fixture.testTwilightSkyState();
     testPrimaryDomeAlphaBlend(fixture);
     testSkyMeshChromaticWheelCubemap(fixture);
     testSkyProbeDirectionalDome(fixture);

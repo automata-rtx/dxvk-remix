@@ -1635,8 +1635,9 @@ namespace dxvk {
     constants.resolveOpaquenessThreshold = RtxOptions::resolveOpaquenessThreshold();
     constants.resolveStochasticAlphaBlendThreshold = m_common->metaComposite().stochasticAlphaBlendOpacityThreshold();
 
-    // CompositePass uses the unscaled master brightness for the visible sky.
-    constants.skyBrightness = RtxSkyCompositor::calculateLightingBrightness();
+    // CompositePass applies the independent visible scale to the same master brightness.
+    constants.skyBrightness = RtxSkyCompositor::calculateLightingBrightness()
+      * getSceneManager().getSkyCompositor().getTwilightSkyScale().lighting;
     constants.isLastCompositeOutputValid = restirGI.isActive() && restirGI.getLastCompositeOutput().matchesWriteFrameIdx(frameIdx - 1);
     constants.isZUp = RtxOptions::zUp();
     constants.enableCullingSecondaryRays = RtxOptions::enableCullingInSecondaryRays();
@@ -3193,6 +3194,8 @@ namespace dxvk {
       return;
     }
     m_apiSkyFrame = frame;
+    // An API replacement owns both targets, even in rooms without a game sky.
+    getSceneManager().getSkyCompositor().setTwilightSky(RtxSkyCompositor::TwilightSky::Inactive);
 
     // Remix API sky layers replace the game's sky, so they start from cleared targets in each frame.
     const VkClearValue clearValue {};

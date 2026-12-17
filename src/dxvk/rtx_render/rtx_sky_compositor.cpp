@@ -166,6 +166,22 @@ float RtxSkyCompositor::calculateLightingBrightness() {
   return RtxOptions::skyBrightness() * lightingMultiplier();
 }
 
+void RtxSkyCompositor::setTwilightSky(TwilightSky sky) {
+  m_twilightSky = sky;
+  m_twilightFrame = m_device->getCurrentFrameId();
+}
+
+RtxSkyCompositor::TwilightSkyScale RtxSkyCompositor::getTwilightSkyScale() const {
+  if (m_twilightFrame != m_device->getCurrentFrameId() || m_twilightSky == TwilightSky::Inactive) {
+    return {};
+  }
+  if (m_twilightSky == TwilightSky::Absent) {
+    // Legacy sky targets can retain the last outdoor frame until another sky draw.
+    return { 0.f, 0.f };
+  }
+  return { twilightSkyVisible(), twilightSkyLighting() };
+}
+
 void RtxSkyCompositor::rasterizeDome(
     RtxContext* ctx,
     const DomeLight& dome) {

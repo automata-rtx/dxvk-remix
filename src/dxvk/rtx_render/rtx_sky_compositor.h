@@ -79,6 +79,22 @@ public:
                   args.minValue = 0.f);
   static float calculateLightingBrightness();
 
+  RTX_OPTION_ARGS("rtx.dusklight", float, twilightSkyVisible, 0.45f,
+                  "Scales the visible game sky in Twilight after Sky Brightness. Lighting and reflections keep their own scale.",
+                  args.minValue = 0.f);
+  RTX_OPTION_ARGS("rtx.dusklight", float, twilightSkyLighting, 1.f,
+                  "Scales Twilight sky lighting and reflections after Sky Brightness and Sky Lighting Multiplier. The visible sky is unchanged before exposure.",
+                  args.minValue = 0.f);
+
+  // DusklightTwilightSkyV1 reports whether this frame supplies a game sky.
+  enum class TwilightSky : uint32_t { Inactive = 0, Present = 1, Absent = 2 };
+  struct TwilightSkyScale {
+    float visible = 1.f;
+    float lighting = 1.f;
+  };
+  void setTwilightSky(TwilightSky sky);
+  TwilightSkyScale getTwilightSkyScale() const;
+
   void rasterizePrimarySkyMesh(
     RtxContext* ctx,
     const ExternalDrawState& skyDraw);
@@ -122,6 +138,8 @@ private:
     const Vector3& cameraPosition);
 
   Rc<DxvkBuffer> m_transformBuffer;
+  uint32_t m_twilightFrame = 0;
+  TwilightSky m_twilightSky = TwilightSky::Inactive;
 };
 
 }

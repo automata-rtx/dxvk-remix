@@ -2,6 +2,8 @@
 
 Keep this feature on `codex/remix-dusklight`. The [paired contract](https://github.com/automata-rtx/Dusklight-RTX/blob/main/docs/integration/Runtime.md#hybrid-device-path) records the wire layout. The [Twilight guide](https://github.com/automata-rtx/Dusklight-RTX/blob/main/docs/rendering/Twilight.md) records artist inputs and comparisons.
 
+* `DusklightTwilightSkyV1` sets a frame-local mode for the original game sky. Under Sky Tuning, `rtx.dusklight.twilightSkyVisible` scales the matte or primary probe (default 0.45), and `rtx.dusklight.twilightSkyLighting` scales lighting and reflections independently (default 1.0). Both multiply the general sky settings. Empty Twilight lists zero both scales. Missing submissions, ordinary worlds and replacement API skies use general gains. Check the frame boundary and API precedence with `test_sky_transforms_gpu`.
+
 * [D3D9 conversion](../src/d3d9/d3d9_rtx_utils.cpp) exports `DusklightSetVertexColorV1`. The caller saves and restores the material around a draw. Consume the emissive-alpha marker before hashing and set the per-draw baked-lighting flag to false. Keep global vertex settings, ordinary legacy draws and decal and water markers independent.
 * The export also signals support for the private DSL1 node following a distant-light extension. [API conversion](../src/dxvk/rtx_render/rtx_remix_api.cpp) consumes it only for retained SceneLightAdd/Update. Preserve the public SDK ABI and keep the two capabilities paired.
 * The game can supply up to six room lights. Cones use ordinary shaped sphere records, including the upward spotlight in Zora's Domain. The camera sphere uses the actor path. Neither needs the private node. Retained lights can change shape across rooms.

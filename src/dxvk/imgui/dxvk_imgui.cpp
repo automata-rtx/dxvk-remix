@@ -2346,6 +2346,8 @@ namespace dxvk {
         ImGui::Indent();
         RemixGui::DragFloat("Sky Brightness", &RtxOptions::skyBrightnessObject(), 0.01f, 0.01f, FLT_MAX, "%.3f", sliderFlags);
         RemixGui::DragFloat("Sky Lighting Multiplier", &RtxSkyCompositor::lightingMultiplierObject(), 0.01f, 0.f, FLT_MAX, "%.3f", sliderFlags);
+        RemixGui::DragFloat("Twilight Sky Brightness", &RtxSkyCompositor::twilightSkyVisibleObject(), 0.01f, 0.f, FLT_MAX, "%.3f", sliderFlags);
+        RemixGui::DragFloat("Twilight Sky Lighting", &RtxSkyCompositor::twilightSkyLightingObject(), 0.01f, 0.f, FLT_MAX, "%.3f", sliderFlags);
         RemixGui::InputInt("First N Untextured Draw Calls", &RtxOptions::skyDrawcallIdThresholdObject(), 1, 1, 0);
         RemixGui::SliderFloat("Sky Min Z Threshold", &RtxOptions::skyMinZThresholdObject(), 0.0f, 1.0f);
         skyAutoDetectCombo.getKey(&RtxOptions::skyAutoDetectObject());
