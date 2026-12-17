@@ -4,6 +4,14 @@ This guide covers the general-purpose changes on `codex/remix-general`. For an u
 
 The first integration uses Remix API 0.7.1. Use matching public headers and runtime binaries. The bridge, DLSS preset selection, experimental GPU-resident scene and API table follow upstream.
 
+## D3D9 resource initialization
+
+The ordering fix landed in `99b141b6`. Keep it in the common branch when rebasing game integrations. It has no game-specific markers or public API changes.
+
+New textures can receive a zero clear on the initializer context and an upload on the main context. A deferred RTX resize on the first draw can submit the upload before the next device flush. A later clear then erases the texture contents. [D3D9DeviceEx::EmitCsChunk](../src/d3d9/d3d9_device.cpp) submits pending initializer work before dispatching each chunk to the worker. This preserves queue order without waiting for GPU completion.
+
+On cold and warm launches, check the first textured surfaces in the albedo debug view (32) with DLSS and Ray Reconstruction enabled. Exercise a delayed resolution setup and verify the clear precedes the upload in submission order. Check streaming workloads for extra submissions when changing the batching policy.
+
 ## D3D9 automation
 
 [Per-draw diagnostics](DrawDiagnostics.md) covers the optional test DLL, JSONL format and automated checks. Keep the default build free of tracing. When merging, review the four draw entry points, both preparation paths and the frame boundary together.
@@ -89,6 +97,7 @@ Use `git show <commit>` for the initial patch. Runtime files below live in [rtx_
 
 | Feature and original commits | What to check together |
 | --- | --- |
+| [D3D9 initialization](#d3d9-resource-initialization) | Check automatic and explicit chunk dispatch, `D3D9Initializer::Flush` and independent context flushes in `Resources::onResize`. Revisit when async startup or command submission changes. |
 | Configuration · `50335024` | [Config::serializeCustomConfig](../src/util/config/config.cpp) filters keys before sorting. In [rtx_option_manager.cpp](../src/dxvk/rtx_render/rtx_option_manager.cpp), preserve the resolved-value lock and size-query contract. Check that the built DLL exports `getRtxOptionValue` separately from `remixapi_Interface`. |
 | Lights · `3b003727` | [rtx_light_manager.cpp](../src/dxvk/rtx_render/rtx_light_manager.cpp) validates the previous slot against the **previous** count before writing either mapping. [GameCapturer::captureLights](../src/dxvk/rtx_render/rtx_game_capturer.cpp) runs after preparation invalidates undrawn slots. If frame ordering changes, recheck both API pools, the distinction between retained and replacement lights, and the distant-light map used for initialization. |
 | API meshes · `9f3d2283` | Compare `validateSurface` and `remixapi_CreateMesh` in [rtx_remix_api.cpp](../src/dxvk/rtx_render/rtx_remix_api.cpp) with [hashRemixSurface](../src/dxvk/rtx_render/rtx_remix_mesh.h) whenever vertex fields or skinning change. Keep attributes that affect buffer reuse in the topology key. In [rtx_scene_manager.cpp](../src/dxvk/rtx_render/rtx_scene_manager.cpp), preserve the source hash for matching while rendering with the replacement. |
