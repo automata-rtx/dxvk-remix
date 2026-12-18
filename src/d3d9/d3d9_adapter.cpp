@@ -3,6 +3,7 @@
 #include "d3d9_interface.h"
 #include "d3d9_monitor.h"
 #include "d3d9_caps.h"
+#include "d3d9_vertex_blend.h"
 #include "d3d9_util.h"
 
 #include "../util/util_bit.h"
@@ -525,8 +526,10 @@ namespace dxvk {
     pCaps->MaxUserClipPlanes         = caps::MaxClipPlanes;
     // Max Vertex Blend Matrices
     pCaps->MaxVertexBlendMatrices    = 4;
-    // Max Vertex Blend Matrix Index
-    pCaps->MaxVertexBlendMatrixIndex = 8;
+    // Report the highest valid index when extended. Preserve the historical
+    // caps value for games that expect it on the eight-entry path.
+    pCaps->MaxVertexBlendMatrixIndex = D3D9ExtendedVertexBlendData::enabled()
+      ? D3D9ExtendedVertexBlendData::MatrixCount - 1 : 8;
     // Max Point Size
     pCaps->MaxPointSize              = 256.0f;
     // Max Primitive Count

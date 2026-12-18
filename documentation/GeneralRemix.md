@@ -12,6 +12,13 @@ New textures can receive a zero clear on the initializer context and an upload o
 
 On cold and warm launches, check the first textured surfaces in the albedo debug view (32) with DLSS and Ray Reconstruction enabled. Exercise a delayed resolution setup and verify the clear precedes the upload in submission order. Check streaming workloads for extra submissions when changing the batching policy.
 
+## Skinning and matrix palettes
+
+Both settings default to `False` in the general runtime. Set them independently in `rtx.conf` and restart for comparisons.
+
+- `rtx.forceGpuSkinning = True` routes all [Remix skinning dispatches](../src/dxvk/rtx_render/rtx_geometry_utils.cpp) through the existing compute shader. Automatic mode can process mapped, CPU-readable draws of up to 256 vertices on the CPU when no input has a pending GPU write. Compare command-thread time against GPU load and frame pacing. This switch preserves source geometry, draw boundaries and capture data. It cannot recover joint information lost before submission.
+- `d3d9.extendedVertexBlendPalette = True` opts into [ten hardware matrices](../src/d3d9/d3d9_vertex_blend.h) and reports maximum index 9. The default preserves eight uploads and the historical reported value 8. Only slots 0–7 are usable on that path. Indexed software vertex processing still provides 256 slots. The limit of four matrices per vertex stays unchanged. Applications that batch by device caps can change mesh hashes when they change batch boundaries.
+
 ## D3D9 automation
 
 [Per-draw diagnostics](DrawDiagnostics.md) covers the optional test DLL, JSONL format and automated checks. Keep the default build free of tracing. When merging, review the four draw entry points, both preparation paths and the frame boundary together.
@@ -98,6 +105,7 @@ Use `git show <commit>` for the initial patch. Runtime files below live in [rtx_
 | Feature and original commits | What to check together |
 | --- | --- |
 | [D3D9 initialization](#d3d9-resource-initialization) | Check automatic and explicit chunk dispatch, `D3D9Initializer::Flush` and independent context flushes in `Resources::onResize`. Revisit when async startup or command submission changes. |
+| [Skinning and matrix palettes](#skinning-and-matrix-palettes) | Check `dispatchSkinning` with small and large animated draws. Keep D3D9 adapter caps, vertex blend storage allocation, matrix upload count and the fixed-function shader's indexed buffer in sync. Test slots 8 and 9 in extended mode and compare the default path with an existing capture. |
 | Configuration · `50335024` | [Config::serializeCustomConfig](../src/util/config/config.cpp) filters keys before sorting. In [rtx_option_manager.cpp](../src/dxvk/rtx_render/rtx_option_manager.cpp), preserve the resolved-value lock and size-query contract. Check that the built DLL exports `getRtxOptionValue` separately from `remixapi_Interface`. |
 | Lights · `3b003727` | [rtx_light_manager.cpp](../src/dxvk/rtx_render/rtx_light_manager.cpp) validates the previous slot against the **previous** count before writing either mapping. [GameCapturer::captureLights](../src/dxvk/rtx_render/rtx_game_capturer.cpp) runs after preparation invalidates undrawn slots. If frame ordering changes, recheck both API pools, the distinction between retained and replacement lights, and the distant-light map used for initialization. |
 | API meshes · `9f3d2283` | Compare `validateSurface` and `remixapi_CreateMesh` in [rtx_remix_api.cpp](../src/dxvk/rtx_render/rtx_remix_api.cpp) with [hashRemixSurface](../src/dxvk/rtx_render/rtx_remix_mesh.h) whenever vertex fields or skinning change. Keep attributes that affect buffer reuse in the topology key. In [rtx_scene_manager.cpp](../src/dxvk/rtx_render/rtx_scene_manager.cpp), preserve the source hash for matching while rendering with the replacement. |
