@@ -25,6 +25,7 @@
 #include "rtx_asset_data_manager.h"
 #include "rtx_asset_replacer.h"
 #include "rtx_context.h"
+#include "rtx_dusklight_bulblin.h"
 #include "rtx_sky_compositor.h"
 #include "rtx_light_manager.h"
 #include "rtx_objectpicking.h"
@@ -2589,8 +2590,47 @@ namespace {
   }
 }
 
+namespace dxvk::dusklight {
+  thread_local BulblinScope bulblin;
+}
+
 extern "C"
 {
+  // V1 accepts exactly 26 row-major 3x4 transforms in rd.bmd joint order.
+  // Copy the values into the same command stream as the bracketed draws.
+  // The host can release its memory immediately after this call.
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightBulblinV1(
+      IDirect3DDevice9* device, DWORD actorId, DWORD materialSlot, const float* matrices) {
+    if (!device)
+      return E_INVALIDARG;
+    std::lock_guard lock { s_mutex };
+    auto* remixDevice = tryAsDxvk();
+    if (device != remixDevice)
+      return D3DERR_INVALIDCALL;
+
+    auto deviceLock = remixDevice->LockDevice();
+    std::array<remixapi_Transform, 26> transforms;
+    if (!matrices || materialSlot >= 4 ||
+        !std::all_of(matrices, matrices + transforms.size() * 12, [](float f) { return std::isfinite(f); })) {
+      remixDevice->EmitCs([](dxvk::DxvkContext*) {
+        dxvk::dusklight::bulblin.owner = nullptr;
+      });
+      return matrices ? E_INVALIDARG : S_OK;
+    }
+
+    static_assert(sizeof(remixapi_Transform) == 12 * sizeof(float));
+    std::memcpy(transforms.data(), matrices, sizeof(transforms));
+    remixDevice->EmitCs([actorId, materialSlot, transforms](dxvk::DxvkContext* ctx) {
+      auto& scope = dxvk::dusklight::bulblin;
+      scope.owner = ctx;
+      scope.pose.actorId = actorId;
+      scope.pose.materialSlot = materialSlot;
+      for (size_t i = 0; i < transforms.size(); ++i)
+        scope.pose.matrices[i] = convert::tomat4(transforms[i]);
+    });
+    return S_OK;
+  }
+
   // Aurora changes the active record during D3D9 replay. Copy it before D3D9Rtx
   // queues the next draw, independently of the API command-stream callbacks.
   REMIXAPI HRESULT REMIXAPI_CALL DusklightFogV1(

@@ -26,6 +26,8 @@
 #include "rtx_asset_replacer.h"
 #include "rtx_scene_manager.h"
 #include "rtx_dusklight_emission.h"
+#include "rtx_dusklight_bulblin.h"
+#include <unordered_set>
 #include "rtx_sky_compositor.h"
 #include "rtx_opacity_micromap_manager.h"
 #include "dxvk_device.h"
@@ -68,6 +70,21 @@ namespace {
 } // namespace
 
 namespace dxvk {
+  namespace {
+    // Stable per-material targets for one rd.bmd body. Snapshot readiness for
+    // the whole frame so a load cannot replace half a body or half a GX group.
+    constexpr uint64_t kBulblinBase = 0x4455534b52440100ull;
+    struct BulblinFrame {
+      const SceneManager* owner = nullptr;
+      uint32_t frame = 0;
+      std::array<std::shared_ptr<const ReplacementBucket>, 4> parts;
+      bool ready = false;
+      std::unordered_set<uint64_t> submitted;
+    };
+    thread_local BulblinFrame bulblinFrame;
+    std::atomic_bool bulblinEnabled { false };
+  }
+
   // Dusklight x64 only. The host saves/restores the material around one ordinary
   // indexed draw. The D3D9 frontend already snapshots it into LegacyMaterialData.
   // No pending "next draw" state can escape a rejected draw or a command list.
@@ -793,7 +810,17 @@ namespace dxvk {
   }
 
 
+  // The host polls before preparing the pose. Recheck readiness on the CS
+  // thread at submission since the renderer and game can be a frame apart.
+  extern "C" __declspec(dllexport) BOOL WINAPI DusklightBulblinEnabledV1() {
+    return bulblinEnabled.load(std::memory_order_relaxed);
+  }
+
   void SceneManager::onFrameEnd(Rc<DxvkContext> ctx, bool raytracedThisFrame) {
+    if (bulblinFrame.owner == this) {
+      bulblinFrame.parts = {};
+      bulblinFrame.owner = nullptr;
+    }
     ScopedCpuProfileZone();
 
     // Light conversions use replacements and rtx options, which change at frame end
@@ -840,6 +867,16 @@ namespace dxvk {
     } else if (appliedRebuild) {
       invalidateChangedReplacements(changes);
     }
+
+    bool hasBody = true;
+    for (size_t i = 0; i < bulblinFrame.parts.size(); ++i) {
+      auto part = m_pReplacer->getReplacementsForMesh(kBulblinBase + i);
+      if (!part || part->stale || part->replacements.empty()) {
+        hasBody = false;
+        break;
+      }
+    }
+    bulblinEnabled.store(hasBody, std::memory_order_relaxed);
 
     m_cameraManager.onFrameEnd();
     // The exporter is skipped on a cleared frame, because clear() emptied the instance table
@@ -942,6 +979,86 @@ namespace dxvk {
       }
     }
 
+
+    if (const auto* pose = dusklight::activeBulblinPose(input)) {
+      auto& body = bulblinFrame;
+      const uint32_t frame = m_device->getCurrentFrameId();
+      if (body.owner != this || body.frame != frame) {
+        body.owner = this;
+        body.frame = frame;
+        body.submitted.clear();
+        body.ready = true;
+        auto& init = m_device->getCommon()->getGeometryInitializer();
+        for (size_t i = 0; i < body.parts.size(); ++i) {
+          auto& part = body.parts[i];
+          part = m_pReplacer->getReplacementsForMesh(kBulblinBase + i);
+          if (!part || part->stale || part->replacements.empty()) {
+            body.ready = false;
+            continue;
+          }
+          for (const auto& rep : part->replacements) {
+            if (rep.includeOriginal || rep.type != AssetReplacement::eMesh || !rep.geometry) {
+              body.ready = false;
+              continue;
+            }
+            GeometryInitializer::setLastUsedFrame(rep.geometry, frame);
+            if (!init.isReady(rep.geometry)) {
+              init.scheduleInitialize(rep.geometry);
+              body.ready = false;
+              continue;
+            }
+            const auto& g = rep.geometry->data;
+            if (!g.normalBuffer.defined() || !g.texcoordBuffer.defined() || !g.vertexCount || !g.indexCount ||
+                g.rigidBone >= int32_t(pose->matrices.size()) ||
+                (g.rigidBone < 0 && (g.numBonesPerVertex == 0 || g.numBonesPerVertex > 4 ||
+                  !g.blendWeightBuffer.defined() || !g.blendIndicesBuffer.defined())))
+              body.ready = false;
+          }
+        }
+      }
+      if (body.ready && pose->materialSlot < body.parts.size()) {
+        const uint64_t slot = kBulblinBase + pose->materialSlot;
+        const uint64_t instanceKey = XXH3_64bits_withSeed(&pose->actorId, sizeof(pose->actorId), slot);
+        if (!body.submitted.insert(instanceKey).second)
+          return;
+        const auto& part = body.parts[pose->materialSlot];
+        trackMeshHash(slot);
+
+        // Ignore the fragment-local palette and any transform baked by the
+        // one-bone path. J3D has already placed every joint in world space.
+        DrawCallState source = input;
+        auto& tr = source.modifyTransformData();
+        tr.objectToWorld = Matrix4();
+        tr.objectToView = tr.worldToView;
+        auto& skin = source.getSkinningStateMutable();
+        skin.pBoneMatrices.assign(pose->matrices.begin(), pose->matrices.end());
+        skin.numBones = uint32_t(pose->matrices.size());
+        skin.minBoneIndex = 0;
+        skin.numBonesPerVertex = 4;
+        skin.computeHash();
+
+        // Actor identity stays separate from the shared asset key even when two
+        // actors have identical poses or swap submission order.
+        ReplacementInstance::LookupKey key { instanceKey, instanceKey,
+          source.getMaterialData().getHash(), kEmptyHash, Vector3(), Matrix4() };
+        key.originalMeshHash = slot;
+        auto* ri = m_drawCallTracker.findOrCreateReplacementInstance(key);
+        if (ri->activeReplacements.get() != part.get())
+          ri->setup({}, part->replacements.size(), part);
+        ri->dirtyFlags.clr(ReplacementInstance::kDynamicFeatureMask);
+        DusklightSurface surface;
+        MaterialData material = determineMaterialData(overrideMaterialData, source, surface);
+        ri->materialHash = key.materialHash;
+        material.twoColor = false;
+        material.groundBlend = false;
+        material.particleMaskMode = 0;
+        drawReplacements(ctx, &source, part, material, ri);
+        ri->frameLastSeen = frame;
+        ri->categoryFlags = source.getCategoryFlags().raw();
+        ri->isSkinned = true;
+        return;
+      }
+    }
 
     const XXH64_hash_t activeReplacementHash = input.getHash(RtxOptions::geometryAssetHashRule());
     
@@ -1494,6 +1611,11 @@ namespace dxvk {
       std::optional<DrawCallState> newDrawCallState = SceneManager::buildReplacementMeshDrawCallState(*input, replacement);
       if (newDrawCallState.has_value()) {
         if (!replacement.includeOriginal) {
+          // Bulblin replacements reuse the original UV layout, including
+          // animated texture transforms. Other replacements keep their own.
+          if (bulblinFrame.owner == this && bulblinFrame.ready && !replacement.materialData &&
+              std::find(bulblinFrame.parts.begin(), bulblinFrame.parts.end(), pReplacements) != bulblinFrame.parts.end())
+            newDrawCallState->modifyTransformData().textureTransform = input->getTransformData().textureTransform;
           registerReplacement(*newDrawCallState, replacement.geometry);
         }
 

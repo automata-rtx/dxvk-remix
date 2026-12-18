@@ -14,6 +14,7 @@
 #include "d3d9_rtx_utils.h"
 #include "d3d9_rtx_texture_factor_fade.h"
 #include "d3d9_texture.h"
+#include "../dxvk/rtx_render/rtx_dusklight_bulblin.h"
 #include "../dxvk/rtx_render/rtx_dusklight_emission.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 #ifdef RTX_DRAW_DIAGNOSTICS
@@ -1063,7 +1064,10 @@ namespace dxvk {
       assert(dynamic_cast<RtxContext*>(ctx));
       DrawCallState drawCallState;
       if (m_drawCallStateQueue.pop(drawCallState)) {
+        auto& scope = dusklight::bulblin;
+        scope.draw = scope.owner == ctx ? &drawCallState : nullptr;
         static_cast<RtxContext*>(ctx)->commitGeometryToRT(params, drawCallState);
+        scope.draw = nullptr;
       }
     });
   }
