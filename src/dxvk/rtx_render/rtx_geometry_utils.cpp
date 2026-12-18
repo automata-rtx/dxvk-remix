@@ -65,6 +65,11 @@ namespace dxvk {
 
     PREWARM_SHADER_PIPELINE(GenTriListIndicesShader);
 
+    struct SkinningOptions {
+      RTX_OPTION("rtx", bool, forceGpuSkinning, false,
+        "Run even small skinned draws on the GPU. This can reduce CPU command recording cost in scenes with many animated meshes.");
+    };
+
     class SkinningShader : public ManagedShader {
       SHADER_SOURCE(SkinningShader, VK_SHADER_STAGE_COMPUTE_BIT, gpu_skinning)
 
@@ -321,7 +326,8 @@ namespace dxvk {
                                  drawCallState.getGeometryData().blendWeightBuffer.isPendingGpuWrite() ||
                                  (drawCallState.getGeometryData().blendIndicesBuffer.defined() && drawCallState.getGeometryData().blendIndicesBuffer.isPendingGpuWrite());
 
-    const bool useCPU = params.numVertices <= kNumVerticesToProcessOnCPU && !pendingGpuWrite && !mustUseGPU;
+    const bool useCPU = params.numVertices <= kNumVerticesToProcessOnCPU && !pendingGpuWrite && !mustUseGPU &&
+                        !SkinningOptions::forceGpuSkinning();
 
     if (!useCPU) {
       // Setting alignment to device limit minUniformBufferOffsetAlignment because the offset value should be its multiple.

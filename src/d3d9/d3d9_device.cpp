@@ -29,6 +29,7 @@
 #include "d3d9_interface.h"
 #include "d3d9_swapchain.h"
 #include "d3d9_caps.h"
+#include "d3d9_vertex_blend.h"
 #include "d3d9_util.h"
 #include "d3d9_texture.h"
 #include "d3d9_buffer.h"
@@ -5458,11 +5459,14 @@ namespace dxvk {
                            DxsoProgramType::PixelShader,
                            DxsoConstantBuffers::PSShared);
 
+    const size_t hardwareBlendSize = D3D9ExtendedVertexBlendData::enabled()
+      ? sizeof(D3D9ExtendedVertexBlendData)
+      : sizeof(D3D9FixedFunctionVertexBlendDataHW);
     m_vsVertexBlend =
       CreateConstantBuffer(true,
                            CanSWVP()
                             ? sizeof(D3D9FixedFunctionVertexBlendDataSW)
-                            : sizeof(D3D9FixedFunctionVertexBlendDataHW),
+                            : hardwareBlendSize,
                            DxsoProgramType::VertexShader,
                            DxsoConstantBuffers::VSVertexBlendData);
   }
@@ -7300,6 +7304,8 @@ namespace dxvk {
 
         if (m_isSWVP && indexedVertexBlend)
           UploadVertexBlendData(reinterpret_cast<D3D9FixedFunctionVertexBlendDataSW*>(boneBufferSlice.mapPtr));
+        else if (D3D9ExtendedVertexBlendData::enabled())
+          UploadVertexBlendData(reinterpret_cast<D3D9ExtendedVertexBlendData*>(boneBufferSlice.mapPtr));
         else
           UploadVertexBlendData(reinterpret_cast<D3D9FixedFunctionVertexBlendDataHW*>(boneBufferSlice.mapPtr));
       }
