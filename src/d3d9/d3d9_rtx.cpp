@@ -14,6 +14,7 @@
 #include "d3d9_rtx_utils.h"
 #include "d3d9_rtx_texture_factor_fade.h"
 #include "d3d9_texture.h"
+#include "../dxvk/rtx_render/rtx_dusklight_emission.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 #ifdef RTX_DRAW_DIAGNOSTICS
 #include "d3d9_draw_diagnostics.h"
@@ -252,6 +253,8 @@ namespace dxvk {
     });
   }
 
+  static constexpr DWORD kGroundBlendV1 = 0x44554701;
+
   RasterBuffer* D3D9Rtx::getTargetBuffer(const D3DVERTEXELEMENT9& element, RasterGeometry& geoData) const {
     // TODO: Simplify this by refactoring RasterGeometry to contain an array of RasterBuffer's
     RasterBuffer* targetBuffer = nullptr;
@@ -283,9 +286,11 @@ namespace dxvk {
       }
       break;
     case D3DDECLUSAGE_COLOR:
+      // The marked terrain's alpha is a layer weight even with baked lighting ignored.
       if (element.UsageIndex == 0 &&
-          !RtxOptions::ignoreAllVertexColorBakedLighting() &&
-          !lookupHash(RtxOptions::ignoreBakedLightingTextures(), m_activeDrawCallState.materialData.colorTextures[0].getImageHash())) {
+          (d3d9State().textureStages[1][DXVK_TSS_CONSTANT] == kGroundBlendV1 ||
+           (!RtxOptions::ignoreAllVertexColorBakedLighting() &&
+            !lookupHash(RtxOptions::ignoreBakedLightingTextures(), m_activeDrawCallState.materialData.colorTextures[0].getImageHash())))) {
         targetBuffer = &geoData.color0Buffer;
       }
       break;
@@ -401,6 +406,55 @@ namespace dxvk {
         assert(targetBuffer->offset() % 4 == 0);
       }
     }
+  }
+
+  // In this fixed-function layout COLOR1 is a packed word immediately after
+  // COLOR0. Only the full-stride copy path preserves that untracked attribute.
+  static bool isTwoColor(const Direct3DState9& state, const RasterGeometry& geometry, const LegacyMaterialData& material) {
+    constexpr DWORD kFormat = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1;
+    const auto& stage = state.textureStages[0];
+    const auto& next = state.textureStages[1];
+    if (state.vertexDecl == nullptr || state.vertexDecl->GetFVF() != kFormat ||
+        state.renderStates[D3DRS_LIGHTING] || state.renderStates[D3DRS_SPECULARENABLE] ||
+        stage[DXVK_TSS_COLORARG0] != D3DTA_TEXTURE || stage[DXVK_TSS_COLORARG1] != D3DTA_DIFFUSE ||
+        stage[DXVK_TSS_COLORARG2] != D3DTA_SPECULAR || stage[DXVK_TSS_RESULTARG] != D3DTA_CURRENT ||
+        stage[DXVK_TSS_ALPHAARG1] != D3DTA_DIFFUSE ||
+        !(stage[DXVK_TSS_ALPHAOP] == D3DTOP_SELECTARG1 ||
+          (stage[DXVK_TSS_ALPHAOP] == D3DTOP_MODULATE && stage[DXVK_TSS_ALPHAARG2] == D3DTA_TEXTURE)) ||
+        stage[DXVK_TSS_TEXCOORDINDEX] != 0 || next[DXVK_TSS_COLOROP] != D3DTOP_DISABLE ||
+        !material.getColorTexture().isValid() || !geometry.positionBuffer.defined() ||
+        !geometry.normalBuffer.defined() || !geometry.texcoordBuffer.defined() || !geometry.color0Buffer.defined() ||
+        geometry.color0Buffer.stride() != 40 || geometry.color0Buffer.offsetFromSlice() != 24 ||
+        !geometry.isVertexDataInterleaved() || !geometry.areFormatsGpuFriendly()) {
+      return false;
+    }
+
+    return true;
+  }
+
+  // UV1 is preserved only by the full-stride copy path. Fail closed to the
+  // ordinary first-stage material for other layouts and stage combinations.
+  static bool isGroundBlend(const Direct3DState9& state, const RasterGeometry& geometry, const LegacyMaterialData& material) {
+    constexpr DWORD kFormat = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2;
+    const auto& base = state.textureStages[0];
+    const auto& layer = state.textureStages[1];
+    return state.vertexDecl != nullptr && state.vertexDecl->GetFVF() == kFormat &&
+      !state.renderStates[D3DRS_LIGHTING] && !state.renderStates[D3DRS_ALPHABLENDENABLE] &&
+      !state.renderStates[D3DRS_ALPHATESTENABLE] && state.renderStates[D3DRS_TEXTUREFACTOR] == 0xffffffff &&
+      base[DXVK_TSS_COLORARG1] == D3DTA_TEXTURE &&
+      (base[DXVK_TSS_COLOROP] == D3DTOP_SELECTARG1 ||
+       (base[DXVK_TSS_COLOROP] == D3DTOP_MODULATE && base[DXVK_TSS_COLORARG2] == D3DTA_DIFFUSE)) &&
+      base[DXVK_TSS_ALPHAOP] == D3DTOP_SELECTARG1 && base[DXVK_TSS_ALPHAARG1] == D3DTA_TFACTOR &&
+      base[DXVK_TSS_TEXCOORDINDEX] == 0 && layer[DXVK_TSS_TEXCOORDINDEX] == 1 &&
+      layer[DXVK_TSS_COLOROP] == D3DTOP_BLENDDIFFUSEALPHA && layer[DXVK_TSS_COLORARG1] == D3DTA_CURRENT &&
+      layer[DXVK_TSS_COLORARG2] == D3DTA_TEXTURE && layer[DXVK_TSS_ALPHAOP] == D3DTOP_SELECTARG1 &&
+      layer[DXVK_TSS_ALPHAARG1] == D3DTA_CURRENT && state.textureStages[2][DXVK_TSS_COLOROP] == D3DTOP_DISABLE &&
+      material.getColorTexture().isValid() && material.getColorTexture2().isValid() &&
+      material.getColorTexture2().getImageHash() != kEmptyHash &&
+      geometry.positionBuffer.defined() && geometry.normalBuffer.defined() &&
+      geometry.color0Buffer.defined() && geometry.color0Buffer.offsetFromSlice() == 24 &&
+      geometry.texcoordBuffer.defined() && geometry.texcoordBuffer.offsetFromSlice() == 28 &&
+      geometry.texcoordBuffer.stride() == 44 && geometry.isVertexDataInterleaved() && geometry.areFormatsGpuFriendly();
   }
 
   bool D3D9Rtx::processRenderState() {
@@ -876,6 +930,47 @@ namespace dxvk {
 
     // Copy all the vertices into a staging buffer.  Assign fields of the geoData structure.
     processVertices(vertexContext, vertexIndexOffset, geoData);
+    if (d3d9State().textureStages[1][DXVK_TSS_CONSTANT] == kGroundBlendV1 &&
+        !m_parent->UseProgrammableVS() && !m_parent->UseProgrammablePS() &&
+        isGroundBlend(d3d9State(), geoData, m_activeDrawCallState.materialData)) {
+      auto& material = m_activeDrawCallState.materialData;
+      material.groundBlend = true;
+      material.isTextureFactorBlend = false;
+    }
+    uint8_t particleMaskMode = 0;
+    if (d3d9State().textureStages[0][DXVK_TSS_COLOROP] == D3DTOP_LERP &&
+        !m_parent->UseProgrammableVS() && !m_parent->UseProgrammablePS() &&
+        isTwoColor(d3d9State(), geoData, m_activeDrawCallState.materialData)) {
+      auto& material = m_activeDrawCallState.materialData;
+      material.twoColor = true;
+      material.isTextureFactorBlend = false;
+      // Keep an ordinary texture-times-diffuse fallback for replacements.
+      material.textureColorArg2Source = RtTextureArgSource::Texture;
+      // Aurora explicitly marks an auxiliary mask on the disabled second stage.
+      // This texture shares the base sampler, but always contains linear data.
+      constexpr DWORD kMaskMarker = 0x44555000;
+      const DWORD mode = d3d9State().textureStages[1][DXVK_TSS_CONSTANT] - kMaskMarker;
+      if (mode >= 1 && mode <= 3) particleMaskMode = static_cast<uint8_t>(mode);
+    }
+    {
+      auto& material = m_activeDrawCallState.materialData;
+      const bool maskedEmission = material.getLegacyMaterial().Emissive.a == dusklight::kMaskedEmissionV1 &&
+        d3d9State().textureStages[1][DXVK_TSS_COLOROP] == D3DTOP_DISABLE &&
+        !material.getColorTexture2().isValid() && !material.twoColor;
+      if ((particleMaskMode || maskedEmission) && d3d9State().textures[1] != nullptr) {
+        D3D9CommonTexture* pMask = GetCommonTexture(d3d9State().textures[1]);
+        if (pMask->GetType() == D3DRTYPE_TEXTURE && pMask->GetImage()->getHash() != kEmptyHash) {
+          material.particleMaskMode = particleMaskMode;
+          material.colorTextures[1] = TextureRef(pMask->GetSampleView(false));
+          material.samplers[1] = material.samplers[0];
+          material.colorTextureSlot[1] = computeResourceSlotId(DxsoProgramType::PixelShader, DxsoBindingType::Image, 1);
+#ifdef RTX_DRAW_DIAGNOSTICS
+          drawDiagnostics::current.textures[1] = { 1, material.getColorTexture2().getImageHash() };
+          drawDiagnostics::current.textureCount = 2;
+#endif
+        }
+      }
+    }
     geoData.futureGeometryHashes = computeHash(geoData, maxOffsetedIndex);
     geoData.futureBoundingBox = computeAxisAlignedBoundingBox(geoData);
     

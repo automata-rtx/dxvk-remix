@@ -27,7 +27,12 @@ namespace dxvk
 {
 
 namespace {
-  bool exactMatch(const DrawCallState& drawCall, BlasEntry& blas) {
+  bool exactMatch(const DrawCallState& drawCall, BlasEntry& blas, const DxvkDevice* device) {
+    // Vertex colours intentionally do not affect replacement hashes. Each
+    // simultaneous ramp needs its own vertex bytes even on identical quads.
+    if (drawCall.getMaterialData().twoColor && blas.frameLastTouched == device->getCurrentFrameId())
+      return false;
+
     auto isSky = [](CameraType::Enum t) {
       return t == CameraType::Sky;
     };
@@ -49,7 +54,7 @@ DrawCallCache::~DrawCallCache() {}
 
 DrawCallCache::CacheState DrawCallCache::get(const DrawCallState& drawCall, BlasEntry** out) {
   // A draw that matched an entry exactly before finds it without the bucket walk.
-  // The key hashes everything exactMatch compares.
+  // The key covers stable identity. Recheck same-frame palette ownership on hits.
   const XXH64_hash_t fields[] = {
     drawCall.cameraType == CameraType::Sky ? 1ull : 0ull,
     drawCall.getMaterialData().getHash(),
@@ -58,13 +63,13 @@ DrawCallCache::CacheState DrawCallCache::get(const DrawCallState& drawCall, Blas
   };
   const XXH64_hash_t exactKey = XXH3_64bits(fields, sizeof(fields));
   const auto indexed = m_exactMatchIndex.find(exactKey);
-  if (indexed != m_exactMatchIndex.end() && exactMatch(drawCall, *indexed->second)) {
+  if (indexed != m_exactMatchIndex.end() && exactMatch(drawCall, *indexed->second, m_device)) {
     *out = indexed->second;
     return CacheState::kExisted;
   }
   const CacheState state = findInBucket(drawCall, out);
   // New entries and exact matches go to the index, similar matches do not
-  if (exactMatch(drawCall, **out)) {
+  if (exactMatch(drawCall, **out, m_device)) {
     unindex(*out);
     m_exactMatchIndex[exactKey] = *out;
     m_exactMatchKeys[*out] = exactKey;
@@ -114,7 +119,7 @@ DrawCallCache::CacheState DrawCallCache::findInBucket(const DrawCallState& drawC
     const bool boneHashesMatch = entry.input.getSkinningState().boneHash == drawCall.getSkinningState().boneHash;
     const bool materialHashesMatch = entry.input.getMaterialData().getHash() == drawCall.getMaterialData().getHash();
 
-    if (exactMatch(drawCall, entry) || !updatedThisFrame && (vertexDataMatches && boneHashesMatch || materialHashesMatch)) {
+    if (exactMatch(drawCall, entry, m_device) || !updatedThisFrame && (vertexDataMatches && boneHashesMatch || materialHashesMatch)) {
       // Exact vertex match that is reusable for the current draw call,
       // or something that hasn't been updated this frame and is similar enough.
       // Matching the logic in the multi-element loop below.
@@ -154,7 +159,7 @@ DrawCallCache::CacheState DrawCallCache::findInBucket(const DrawCallState& drawC
 
   for (auto bucketIter = first; isInBucket(bucketIter); bucketIter++) {
     BlasEntry& blas  = bucketIter->second;
-    if (exactMatch(drawCall, blas)) {
+    if (exactMatch(drawCall, blas, m_device)) {
       *out = &blas;
       return CacheState::kExisted;
     }

@@ -1086,6 +1086,12 @@ namespace dxvk {
     auto& surface = instance.surface;
     auto& alphaState = instance.surface.alphaState;
 
+    // The generic opacity bake cannot see the second colour or displaced mask.
+    // Reject these locally so a transparent texel cannot discard a visible hit.
+    if (surface.twoColor) {
+      return false;
+    }
+
     // Find valid OMM candidates
     if ((!alphaState.isFullyOpaque && alphaState.isParticle) || alphaState.emissiveBlend) {
       // Alpha-blended and emissive particles

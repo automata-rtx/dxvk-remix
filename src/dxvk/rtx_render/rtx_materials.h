@@ -408,7 +408,7 @@ struct RtSurface {
 
     textureFlags |= eyeParams ? (1 << 14) : 0;
     textureFlags |= isRaytracedRenderTargetScreenSpace ? (1 << 15) : 0;
-    // textureFlags bit 16 unused
+    textureFlags |= uint32_t(twoColor) << 16;
 
     static_assert(static_cast<uint32_t>(TexGenMode::Count) <= 4);
     textureFlags |= ((static_cast<uint32_t>(texgenMode) & 0x3) << 17);
@@ -418,7 +418,10 @@ struct RtSurface {
     static_assert(((textureProjectionMask << textureProjectionShift) & 0x00ffffffu) == 0);
     assert((textureFlags & (textureProjectionMask << textureProjectionShift)) == 0);
     textureFlags |= projection << textureProjectionShift;
-    // textureFlags bits 27-30 unused
+    assert(particleMaskMode <= 3);
+    textureFlags |= uint32_t(particleMaskMode) << 27;
+    textureFlags |= uint32_t(groundBlend) << 29;
+    // textureFlags bit 30 unused
 
     writeGPUHelper(data, offset, textureFlags);
 
@@ -490,6 +493,9 @@ struct RtSurface {
   bool isClipPlaneEnabled = false;
   bool isTextureFactorBlend = false;
   bool isVertexColorBakedLighting = true;
+  bool twoColor = false;
+  bool groundBlend = false;
+  uint8_t particleMaskMode = 0;
   bool isMotionBlurMaskOut = false;
   bool skipSurfaceInteractionSpritesheetAdjustment = false;
   AlphaBlendDissolve alphaBlendDissolve = AlphaBlendDissolve::None;
@@ -2100,6 +2106,9 @@ struct LegacyMaterialData {
   // Set when the game fades the alpha by the texture factor in one of the stage setups of TextureFactorFade.
   TextureFactorFade textureFactorFade = TextureFactorFade::None;
   bool isVertexColorBakedLighting = true;
+  bool twoColor = false;
+  bool groundBlend = false;
+  uint8_t particleMaskMode = 0;
 
   void setHashOverride(XXH64_hash_t hash) {
     m_cachedHash = hash;
@@ -2131,6 +2140,10 @@ private:
 
 struct MaterialData {
   bool m_ignored = false;
+  // Only generated legacy materials may request a second vertex color.
+  bool twoColor = false;
+  bool groundBlend = false;
+  uint8_t particleMaskMode = 0;
   // Generated water only. Leave authored glass and material overrides untouched.
   float m_waterScattering = 0.f;
 
@@ -2172,6 +2185,17 @@ struct MaterialData {
 
   XXH64_hash_t getHash() const {
     const auto hash = std::visit([](auto const& mat) { return mat.getHash(); }, m_data);
+    if (groundBlend) {
+      // Opaque texture hashes are summed. Reversing the layers changes
+      // which image vertex alpha selects, even when both slots are valid.
+      const auto& opaque = getOpaqueMaterialData();
+      const XXH64_hash_t layers[] = { opaque.getAlbedoOpacityTexture().getImageHash(),
+                                     opaque.getSecondaryTexture().getImageHash() };
+      return XXH64(layers, sizeof(layers), hash ^ 0x44554701ull);
+    }
+    if (twoColor) {
+      return XXH64(&particleMaskMode, sizeof(particleMaskMode), hash);
+    }
     return m_waterScattering > 0.f ? XXH64(&m_waterScattering, sizeof(m_waterScattering), hash) : hash;
   }
 

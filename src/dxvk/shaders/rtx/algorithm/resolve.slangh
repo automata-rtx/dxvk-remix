@@ -1100,6 +1100,9 @@ float resolveVertexUnorderedParticles<
       surfaceInteraction.textureGradientX = dUVRatio.x * billboard.xAxisUV;
       surfaceInteraction.textureGradientY = dUVRatio.y * billboard.yAxisUV;
       surfaceInteraction.vertexColor = vertexColor;
+      surfaceInteraction.secondaryColor = vec3(unorm8ToF32(uint8_t(billboard.flags >> 24)),
+                                                unorm8ToF32(uint8_t(billboard.flags >> 16)),
+                                                unorm8ToF32(uint8_t(billboard.flags >> 8)));
     }
 
     const Surface surface = surfaces[uint(rayInteraction.surfaceIndex)];
@@ -1482,6 +1485,9 @@ void resolveVertexUnordered<
       surfaceInteraction.textureGradientX = dUVRatio.x * billboard.xAxisUV;
       surfaceInteraction.textureGradientY = dUVRatio.y * billboard.yAxisUV;
       surfaceInteraction.vertexColor = vertexColor;
+      surfaceInteraction.secondaryColor = vec3(unorm8ToF32(uint8_t(billboard.flags >> 24)),
+                                                unorm8ToF32(uint8_t(billboard.flags >> 16)),
+                                                unorm8ToF32(uint8_t(billboard.flags >> 8)));
     }
 
     const Surface surface = surfaces[uint(rayInteraction.surfaceIndex)];

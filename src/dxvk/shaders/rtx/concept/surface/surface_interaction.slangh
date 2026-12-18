@@ -632,7 +632,8 @@ SurfaceInteraction surfaceInteractionCreateImpl<let GenerateTangents : bool, let
         rawTextureCoordinate = float4(loadedTextureCoordinate, 1.0f, 1.0f);
       }
 
-      texcoords[i] = mul(surface.textureTransform, rawTextureCoordinate);
+      // Masked particles sample the auxiliary map before applying the primary UV transform.
+      texcoords[i] = surface.particleMaskMode != 0 ? rawTextureCoordinate.xy : mul(surface.textureTransform, rawTextureCoordinate);
       if (projected)
       {
         divisors[i] = dot(surface.textureDivisor, rawTextureCoordinate);
@@ -783,6 +784,34 @@ SurfaceInteraction surfaceInteractionCreateImpl<let GenerateTangents : bool, let
       surfaceInteraction.textureGradientX = (texcoords[1] - texcoords[0]) / 3.0f;
       surfaceInteraction.textureGradientY = (texcoords[2] - texcoords[0]) / 3.0f;
     }
+
+    // Aurora's marked opaque terrain uses an independent FLOAT2 after UV0.
+    // The two mappings can differ in orientation as well as scale.
+    if (surface.groundBlend && surface.texcoordBufferIndex != BINDING_INDEX_INVALID && surface.texcoordStride == 44)
+    {
+      vec2 uv1[3];
+      for (uint j = 0; j < 3; ++j)
+      {
+        const uint element = (idx[j] * uint(surface.texcoordStride) + surface.texcoordOffset) / 4 + 2;
+        uv1[j] = vec2(BUFFER_ARRAY(geometries, surface.texcoordBufferIndex, element),
+                      BUFFER_ARRAY(geometries, surface.texcoordBufferIndex, element + 1));
+      }
+      surfaceInteraction.groundUV = interpolateHitAttribute(uv1, bary);
+      if (footprintMode == kFootprintFromTextureCoordDiff)
+      {
+        surfaceInteraction.groundGradientX = (uv1[1] - uv1[0]) / 3.f;
+        surfaceInteraction.groundGradientY = (uv1[2] - uv1[0]) / 3.f;
+      }
+      else
+      {
+        const vec3 offset = surfaceInteraction.position - ray.origin;
+        const bool useRay = footprintMode == kFootprintFromRayDirection;
+        computeAnisotropicEllipseAxes(hitPosition, triangleNormal, worldTwoTriangleArea,
+          useRay ? ray.direction : normalize(offset),
+          useRay ? rayInteraction.coneRadius : rayInteraction.coneRadius + length(offset) * ray.spreadAngle,
+          worldPositions, uv1, surfaceInteraction.groundUV, surfaceInteraction.groundGradientX, surfaceInteraction.groundGradientY);
+      }
+    }
   }
   else
   {
@@ -890,6 +919,18 @@ SurfaceInteraction surfaceInteractionCreateImpl<let GenerateTangents : bool, let
     }
 
     surfaceInteraction.vertexColor = interpolateHitAttribute(color, bary);
+    if (surface.twoColor)
+    {
+      // Validated interleaved D3DCOLOR pair. Interpolate independently of primary alpha.
+      vec3 secondary[3];
+      for (uint j = 0; j < 3; ++j)
+      {
+        const uint element = (idx[j] * uint(surface.color0Stride) + surface.color0Offset) / 4 + 1;
+        const uint rgb = floatBitsToUint(BUFFER_ARRAY(geometries, surface.color0BufferIndex, element));
+        secondary[j] = vec3(unorm8ToF32(uint8_t(rgb >> 16)), unorm8ToF32(uint8_t(rgb >> 8)), unorm8ToF32(uint8_t(rgb)));
+      }
+      surfaceInteraction.secondaryColor = interpolateHitAttribute(secondary, bary);
+    }
   }
   else
   {

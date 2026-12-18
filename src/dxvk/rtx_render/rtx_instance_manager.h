@@ -357,6 +357,7 @@ struct IntersectionBillboard {
   const RtInstance* instance;
   XXH64_hash_t texCoordHash;
   XXH64_hash_t vertexOpacityHash;
+  uint32_t vertexColor1 = 0;
   bool allowAsIntersectionPrimitive;
   bool isBeam; // if true, the billboard's Y axis is fixed and the billboard is free to rotate around it
   bool isCameraFacing; // if true, the billboard should always orient the normal toward the camera, don't use the transform matrix

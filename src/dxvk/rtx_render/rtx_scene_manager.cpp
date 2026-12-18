@@ -99,6 +99,10 @@ namespace dxvk {
     return dusklight::markEmission(material, gain);
   }
 
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightSetMaskedEmissionV1(D3DMATERIAL9* material, float gain) {
+    return dusklight::markEmission(material, gain, true);
+  }
+
   // Compute a hash that can be used to check if an external draw is identical to the previous frame's draw.
   XXH64_hash_t ExternalDrawState::computeExternalDrawIdentityHash() const {
     struct ExternalDrawIdentityHashData {
@@ -657,6 +661,17 @@ namespace dxvk {
       output.smoothNormalsApplied = false;
     }
 
+    // Palette animation can leave positions and indices untouched. Refresh
+    // the interleaved bytes without rebuilding the BLAS or changing asset hashes.
+    if (result == ObjectCacheState::kUpdateInstance && drawCallState.getMaterialData().twoColor &&
+        !drawCallState.isGeometryOverriden() && input.isVertexDataInterleaved() && input.areFormatsGpuFriendly() &&
+        output.historyBuffer[0] != nullptr && input.vertexCount == output.vertexCount &&
+        input.positionBuffer.stride() == output.positionBuffer.stride()) {
+      const size_t size = size_t(input.vertexCount) * input.positionBuffer.stride();
+      if (size <= output.historyBuffer[0]->info().size)
+        ctx->copyBuffer(output.historyBuffer[0], 0, input.positionBuffer.buffer(), input.positionBuffer.offset(), size);
+    }
+
     const bool copiesVertices = result == ObjectCacheState::KBuildBVH || result == ObjectCacheState::kUpdateBVH;
     const std::shared_ptr<const RasterGeometry> vramGeometry = copiesVertices ? promoteReplacement(ctx, drawCallState) : nullptr;
     const RasterGeometry& vertexSource = vramGeometry != nullptr ? *vramGeometry : input;
@@ -1056,7 +1071,8 @@ namespace dxvk {
     const bool legacyMaterialIdentityHashMatch =
         replacementInstance->legacyMaterialIdentityHash == legacyMaterialIdentityHash;
 
-    const bool usePreservePath =
+    // A stationary billboard may change either endpoint on every frame.
+    const bool usePreservePath = !input.getMaterialData().twoColor &&
         RtxOptions::enablePreservePath() &&
         replacementInstance->root.getInstance() != nullptr &&
         replacementInstance->dirtyFlags.isClear() &&
@@ -1088,6 +1104,10 @@ namespace dxvk {
 
       // Create / process: full geometry cache and instance update.
       if (pReplacements != nullptr) {
+        // Replacement geometry need not have the original COLOR1 layout.
+        renderMaterialData.twoColor = false;
+        renderMaterialData.groundBlend = false;
+        renderMaterialData.particleMaskMode = 0;
         drawReplacements(ctx, &input, pReplacements, renderMaterialData, replacementInstance);
       } else {
         RtInstance* existingInstance = (replacementInstance->prims.size() > 0)
@@ -1176,7 +1196,7 @@ namespace dxvk {
     }
 
     // Explicit materials, mods and ray portals retain priority. Texture 0 is
-    // the original asset. Texture 1, when present, is a linear octahedral normal.
+    // the original asset. Water uses texture 1 for a linear octahedral normal.
     const auto& legacy = input.getMaterialData();
     if (legacy.isDusklightWater()) {
       const auto& water = legacy.getLegacyMaterial();
@@ -1215,6 +1235,22 @@ namespace dxvk {
 
     // Generate emission only on the legacy fallback after replacement lookup.
     auto opaque = legacy.as<OpaqueMaterialData>();
+    if (legacy.groundBlend && !input.isGeometryOverriden()) {
+      // The opaque conversion already binds both original textures. Respect
+      // white-material mode and explicit replacement materials above.
+      MaterialData ground(opaque);
+      ground.groundBlend = true;
+      ONCE(Logger::info("Dusklight ground blend: two albedos with vertex alpha"));
+      return ground;
+    }
+    if (legacy.twoColor && !input.isGeometryOverriden()) {
+      if (legacy.particleMaskMode)
+        opaque.setSecondaryTexture(legacy.getColorTexture2());
+      MaterialData ramp(opaque);
+      ramp.twoColor = true;
+      ramp.particleMaskMode = legacy.particleMaskMode;
+      return ramp;
+    }
     if (dusklight::applyEmission(legacy, opaque, input.getGeometryData().color0Buffer.defined()) &&
         legacy.textureColorArg1Source == RtTextureArgSource::VertexColor0) {
       dusklightSurface = DusklightSurface::VertexEmitter;

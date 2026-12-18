@@ -475,6 +475,21 @@ struct Surface
     set { data13.z = (data13.z & ~(0x3 << 2)) | (uint32_t(newValue & 0x3) << 2); }
   }
 
+  property bool twoColor
+  {
+    get { return packedFlagGet(data13.z, 1u << 16); }
+  }
+
+  property bool groundBlend
+  {
+    get { return packedFlagGet(data13.z, 1u << 29); }
+  }
+
+  property uint particleMaskMode
+  {
+    get { return (data13.z >> 27) & 3u; }
+  }
+
   property uint8_t textureColorOperation
   {
     get { return uint8_t((data13.z >> 4) & 0x7); }
@@ -635,6 +650,10 @@ struct SurfaceInteraction : MinimalSurfaceInteraction
   vec3 previousTextureDpDv = 0.f;
   bool previousTextureBasisValid = false;
   vec4 vertexColor = 0.0f;
+  vec3 secondaryColor = 0.0f;
+  vec2 groundUV = 0..xx;
+  vec2 groundGradientX = 0..xx;
+  vec2 groundGradientY = 0..xx;
   float triangleArea = 0.f;
   // Distance along the view ray from the hit to the displaced surface (POM, or simulated water in the primary G-buffer pass).
   // Positive where it lies behind the mesh, 0 without one.

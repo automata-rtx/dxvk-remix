@@ -682,6 +682,23 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreateImpl<let 
     (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_IS_RAYTRACED_RENDER_TARGET);
   const bool useCameraTexture = isRaytracedRenderTarget &&
     (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_IS_RENDER_TARGET);
+  // Two-colour masks are data. Read the auxiliary map in the original UV
+  // domain before moving the primary sample. Billboard and triangle paths
+  // both defer the primary transform for these surfaces.
+  vec4 particleMask = vec4(1.0);
+  uint particleMode = surface.particleMaskMode;
+  if (particleMode != 0)
+  {
+    const bool loaded = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.secondaryTextureIndex,
+      opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, particleMask, materialLodBias);
+    surfaceInteraction.textureCoordinates = mul(surface.textureTransform, float4(surfaceInteraction.textureCoordinates, 1.f, 1.f));
+    surfaceInteraction.textureGradientX = mul(surface.textureTransform, float4(surfaceInteraction.textureGradientX, 0.f, 0.f));
+    surfaceInteraction.textureGradientY = mul(surface.textureTransform, float4(surfaceInteraction.textureGradientY, 0.f, 0.f));
+    if (!loaded)
+      particleMode = 0;
+    else if (particleMode >= 2)
+      surfaceInteraction.textureCoordinates += (particleMask.ba * 255.f - 128.f) * asfloat(surface.tFactor);
+  }
   const bool albedoOpacityLoaded = !useCameraTexture && surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.albedoOpacityTextureIndex, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, albedoOpacitySample, materialLodBias);
   // NV-DXVK end
   const bool normalLoaded = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.normalTextureIndex, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, normalSample, materialLodBias);
@@ -790,6 +807,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreateImpl<let 
   // AlphaBlendDissolvePattern::SpatialNoise alpha test, and the alpha that AlphaBlendDissolve::BlendedFade blends by,
   // unless the material ignores it.
   const float alphaBlendDissolveMaterialAlpha = opacity;
+  vec3 rampColor = vec3(0.f);
 
   // WAR for REMIX-1573: texture ops for opacity should happen during baking and be skipped here for baked terrain,
   // but right now the opacity is not 1 in the baked texture where it is expected to be and thus texture ops
@@ -810,13 +828,47 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreateImpl<let 
       surfaceInteraction.vertexColor.rgb = mix(vec3(1), surfaceInteraction.vertexColor.rgb, float(cb.vertexColorStrength));
     }
 
-    // Fixed function texture stage setting
-    vec3 textureArg1 = vec3(1.0), textureArg2 = vec3(1.0);
-    chooseTextureArgument(textureArg1, surface.textureColorArg1Source, albedo, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
-    chooseTextureArgument(textureArg2, surface.textureColorArg2Source, albedo, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
-    chooseTextureOperationColor(albedo, surface.textureColorOperation, textureArg1, textureArg2);
-    if (surface.isTextureFactorBlend) {
-      albedo *= tFactor.rgb;
+    if (surface.twoColor)
+    {
+      // The batched indirect pass uses a direct sample for the lower endpoint.
+      // Register draws use the warped sample for both. Clamp before masking.
+      const vec3 lowMask = particleMode == 2 ? particleMask.rrr : albedo;
+      rampColor = saturate(surfaceInteraction.vertexColor.rgb * albedo + surfaceInteraction.secondaryColor * (1.f - lowMask));
+      if (particleMode != 0)
+        rampColor *= particleMode == 1 ? particleMask.rgb : particleMask.ggg;
+      albedo = rampColor;
+    }
+    else if (surface.groundBlend && surface.texcoordStride == 44)
+    {
+      // The authored vertex alpha is a layer weight, never coverage.
+      const vec2 uv = surfaceInteraction.textureCoordinates;
+      const vec2 dx = surfaceInteraction.textureGradientX;
+      const vec2 dy = surfaceInteraction.textureGradientY;
+      surfaceInteraction.textureCoordinates = surfaceInteraction.groundUV;
+      surfaceInteraction.textureGradientX = surfaceInteraction.groundGradientX;
+      surfaceInteraction.textureGradientY = surfaceInteraction.groundGradientY;
+      // Only the first layer may carry painted vertex shading. Apply it
+      // before the blend so the outer edge matches the adjacent grass.
+      if (surface.textureColorOperation == uint(DxvkRtTextureOperation::Modulate))
+        albedo *= surfaceInteraction.vertexColor.rgb;
+      vec4 layer;
+      if (surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.secondaryTextureIndex,
+          opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, layer, materialLodBias))
+        albedo = mix(layer.rgb, albedo, surfaceInteraction.vertexColor.a);
+      surfaceInteraction.textureCoordinates = uv;
+      surfaceInteraction.textureGradientX = dx;
+      surfaceInteraction.textureGradientY = dy;
+    }
+    else
+    {
+      // Fixed function texture stage setting
+      vec3 textureArg1 = vec3(1.0), textureArg2 = vec3(1.0);
+      chooseTextureArgument(textureArg1, surface.textureColorArg1Source, albedo, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
+      chooseTextureArgument(textureArg2, surface.textureColorArg2Source, albedo, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
+      chooseTextureOperationColor(albedo, surface.textureColorOperation, textureArg1, textureArg2);
+      if (surface.isTextureFactorBlend) {
+        albedo *= tFactor.rgb;
+      }
     }
 
     // Adjust opacity via texture operations.
@@ -826,6 +878,10 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreateImpl<let 
     chooseTextureArgument(textureAlphaArg1, surface.textureAlphaArg1Source, opacity, surfaceInteraction.vertexColor.a, tFactor.a, opacity);
     chooseTextureArgument(textureAlphaArg2, surface.textureAlphaArg2Source, opacity, surfaceInteraction.vertexColor.a, tFactor.a, float(1.0f));
     chooseTextureOperationAlpha(opacity, surface.textureAlphaOperation, textureAlphaArg1, textureAlphaArg2);
+    if (particleMode != 0)
+      opacity *= particleMode == 1 ? particleMask.a : particleMask.g;
+    if (surface.groundBlend)
+      opacity = 1.f;
 
     // A dissolving surface keeps only the pixels that pass its dissolve test, see AlphaBlendDissolve.
     const uint alphaBlendDissolve = surface.isFullyOpaque ? uint(AlphaBlendDissolve::None) : uint(surface.alphaBlendDissolve);
@@ -1068,24 +1124,30 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreateImpl<let 
 
   if (opaqueSurfaceMaterial.emissiveIntensity != 0.0)
   {
-    vec4 emissiveColorSample;
-    const bool emissiveColorLoaded = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.emissiveColorTextureIndex, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, emissiveColorSample, materialLodBias);
-
-    vec3 emissiveColor = opaqueSurfaceMaterial.emissiveColorConstant;
-
-    if (emissiveColorLoaded)
+    // The legacy additive override reuses the albedo texture. Reuse its
+    // evaluated ramp before gamma conversion, with opacity applied once.
+    vec3 emissiveColor = rampColor;
+    if (!surface.twoColor || opaqueSurfaceMaterial.emissiveColorTextureIndex != opaqueSurfaceMaterial.albedoOpacityTextureIndex)
     {
-      emissiveColor = emissiveColorSample.xyz;
-    }
+      vec4 emissiveColorSample;
+      const bool emissiveColorLoaded = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.emissiveColorTextureIndex, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, emissiveColorSample, materialLodBias);
 
-    // Fixed function texture stage setting (emissive)
-    vec3 textureArg1 = vec3(1.0);
-    vec3 textureArg2 = vec3(1.0);
-    chooseTextureArgument(textureArg1, surface.textureColorArg1Source, emissiveColor, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
-    chooseTextureArgument(textureArg2, surface.textureColorArg2Source, emissiveColor, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
-    chooseTextureOperationColor(emissiveColor, surface.textureColorOperation, textureArg1, textureArg2);
-    if (surface.isTextureFactorBlend) {
-      emissiveColor *= tFactor.rgb;
+      emissiveColor = opaqueSurfaceMaterial.emissiveColorConstant;
+
+      if (emissiveColorLoaded)
+      {
+        emissiveColor = emissiveColorSample.xyz;
+      }
+
+      // Fixed function texture stage setting (emissive)
+      vec3 textureArg1 = vec3(1.0);
+      vec3 textureArg2 = vec3(1.0);
+      chooseTextureArgument(textureArg1, surface.textureColorArg1Source, emissiveColor, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
+      chooseTextureArgument(textureArg2, surface.textureColorArg2Source, emissiveColor, surfaceInteraction.vertexColor.rgb, tFactor.rgb, vec3(1.0));
+      chooseTextureOperationColor(emissiveColor, surface.textureColorOperation, textureArg1, textureArg2);
+      if (surface.isTextureFactorBlend) {
+        emissiveColor *= tFactor.rgb;
+      }
     }
 
     // Note: Gamma correct emissive color input (be it from a constant or a texture). Currently assuming all textures are not using sRGB formats which

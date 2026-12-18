@@ -33,6 +33,7 @@
 #include "rtx_camera_manager.h"
 #include "rtx_options.h"
 #include "rtx_materials.h"
+#include "rtx_dusklight_emission.h"
 #include "rtx_ray_portal_manager.h"
 #include "rtx_terrain_baker.h"
 
@@ -1243,7 +1244,12 @@ namespace dxvk {
         currentInstance.surface.isSludge = currentInstance.testCategoryFlags(InstanceCategories::Sludge);
         currentInstance.surface.associatedGeometryHash = drawCall.getHash(RtxOptions::geometryAssetHashRule());
         currentInstance.surface.isTextureFactorBlend = drawCall.getMaterialData().isTextureFactorBlend;
-        currentInstance.surface.isVertexColorBakedLighting = drawCall.getMaterialData().isVertexColorBakedLighting;
+        // Explicit replacements keep their own colour treatment. The generated
+        // ramp must have its original, unnormalised endpoints in both hit paths.
+        currentInstance.surface.twoColor = materialData->twoColor;
+        currentInstance.surface.groundBlend = materialData->groundBlend;
+        currentInstance.surface.particleMaskMode = materialData->particleMaskMode;
+        currentInstance.surface.isVertexColorBakedLighting = !materialData->twoColor && !materialData->groundBlend && drawCall.getMaterialData().isVertexColorBakedLighting;
         currentInstance.surface.isRaytracedRenderTargetScreenSpace = drawCall.isRaytracedRenderTargetScreenSpace;
         currentInstance.surface.isMotionBlurMaskOut = currentInstance.testCategoryFlags(InstanceCategories::IgnoreMotionBlur);
 
@@ -1278,7 +1284,11 @@ namespace dxvk {
             materialData = &*patchedMaterialData;
             // If the user has decided to override the legacy alpha state, assume they know what they are doing and allow for explicit emission controls.
             patchedMaterialData->getOpaqueMaterialData().setEnableEmission(true);
-            patchedMaterialData->getOpaqueMaterialData().setEmissiveIntensity(RtxOptions::emissiveBlendOverrideEmissiveIntensity());
+            float intensity = RtxOptions::emissiveBlendOverrideEmissiveIntensity();
+            if (materialData->twoColor) {
+              intensity *= dusklight::particleEmissionMultiplier(drawCall.getMaterialData());
+            }
+            patchedMaterialData->getOpaqueMaterialData().setEmissiveIntensity(intensity);
             patchedMaterialData->getOpaqueMaterialData().setEmissiveColorTexture(patchedMaterialData->getOpaqueMaterialData().getAlbedoOpacityTexture());
           }
 
@@ -2381,7 +2391,8 @@ namespace dxvk {
     // The texcoords leave out the scroll offset, so that the opacity micromap hash stays stable
     // the same way it does for spritesheet animation. The offset is only added to the shaded UVs.
     const Matrix4& textureTransform = instance.surface.textureTransform;
-    const bool hasNonIdentityTextureTransform = textureTransform != Matrix4();
+    // A packed mask needs the raw coordinates before the shader transforms the primary sample.
+    const bool hasNonIdentityTextureTransform = !instance.surface.particleMaskMode && textureTransform != Matrix4();
     const Vector2 textureScrollOffset = instance.surface.getTextureScrollOffset(GlobalTime::get().absoluteTimeUs());
     bool bSuccess = true;
     bool areAllBillboardsValidIntersectionCandidates = true;
@@ -2399,6 +2410,14 @@ namespace dxvk {
         indices[idx] = bufferData.getIndex(idx + indexOffset);
       }
 
+
+      // Aurora emits ABC CDA. Rotate only the local second triangle to ABC ACD
+      // so the fourth corner is indices[5]. Submitted geometry and hashes stay intact.
+      if (instance.surface.twoColor && indices[3] == indices[2] && indices[5] == indices[0]) {
+        indices[5] = indices[4];
+        indices[4] = indices[2];
+        indices[3] = indices[0];
+      }
 
       // Make sure that these indices follow a known quad pattern: A, B, C, A, C, D
       // If they don't, we can't process this "quad" - so, cancel the whole instance.
@@ -2490,10 +2509,27 @@ namespace dxvk {
       billboard.centerUV = centerUV;
       billboard.instance = &instance;
       billboard.vertexColor = vertexColor;
+      if (instance.surface.twoColor && bufferData.vertexColorData && bufferData.vertexColorStride == 10) {
+        billboard.vertexColor1 = bufferData.vertexColorData[indices[0] * bufferData.vertexColorStride + 1];
+      }
       billboard.instanceMask = computeBillboardIntersectionPrimitiveMask(instance);
       billboard.texCoordHash = XXH64(texcoords, sizeof(texcoords), kEmptyHash);
       billboard.vertexOpacityHash = XXH64(vertexOpacities8bit, sizeof(vertexOpacities8bit), kEmptyHash);
       billboard.allowAsIntersectionPrimitive = true;
+      if (instance.surface.twoColor) {
+        // Procedural quads hold one endpoint pair. Keep the triangles for gradients.
+        if (!bufferData.vertexColorData || bufferData.vertexColorStride != 10) {
+          areAllBillboardsValidIntersectionCandidates = false;
+        } else {
+          for (const auto index : indices) {
+            if (bufferData.getVertexColor(index) != vertexColor ||
+                bufferData.vertexColorData[index * bufferData.vertexColorStride + 1] != billboard.vertexColor1) {
+              areAllBillboardsValidIntersectionCandidates = false;
+              break;
+            }
+          }
+        }
+      }
       billboard.isBeam = false;
       billboard.isCameraFacing = isCameraFacing;
       m_billboards.push_back(billboard);
@@ -2542,7 +2578,8 @@ namespace dxvk {
       return;
 
     const Matrix4 textureTransform = instance.surface.getTextureTransform(GlobalTime::get().absoluteTimeUs());
-    const bool hasNonIdentityTextureTransform = textureTransform != Matrix4();
+    // A packed mask needs the raw coordinates before the shader transforms the primary sample.
+    const bool hasNonIdentityTextureTransform = !instance.surface.particleMaskMode && textureTransform != Matrix4();
 
     // Extract the beams from the triangle strip.
     // Start by loading the first 2 indices.
@@ -2605,6 +2642,9 @@ namespace dxvk {
       billboard.yAxisUV = (texcoords[2] - texcoords[0]) * 0.5f;
       billboard.centerUV = (texcoords[0] + texcoords[3]) * 0.5f;
       billboard.vertexColor = vertexColor;
+      if (instance.surface.twoColor && bufferData.vertexColorData && bufferData.vertexColorStride == 10) {
+        billboard.vertexColor1 = bufferData.vertexColorData[indices[0] * bufferData.vertexColorStride + 1];
+      }
       billboard.instanceMask = computeBillboardIntersectionPrimitiveMask(instance);
       billboard.instance = &instance;
       billboard.texCoordHash = 0;

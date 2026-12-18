@@ -142,6 +142,14 @@ namespace dxvk {
     vertexRegions[VertexRegions::Position].ref->incRef();
 
     if (getVertexRegion(geoData.texcoordBuffer, vertexCount, vertexRegions[VertexRegions::Texcoord])) {
+      if (m_activeDrawCallState.materialData.groundBlend) {
+        // Include the actual blend inputs in the existing cache hash pass.
+        // Validated interleaved D3DCOLOR at byte 24, then FLOAT2 UV0/UV1.
+        // The default asset hash uses positions, indices and geometry descriptor.
+        auto& uv = vertexRegions[VertexRegions::Texcoord];
+        uv.pBase -= sizeof(uint32_t);
+        uv.elementSize = sizeof(uint32_t) + 4 * sizeof(float);
+      }
       vertexRegions[VertexRegions::Texcoord].ref->acquire(DxvkAccess::Read);
       vertexRegions[VertexRegions::Texcoord].ref->incRef();
     }

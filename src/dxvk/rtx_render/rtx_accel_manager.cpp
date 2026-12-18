@@ -1815,7 +1815,8 @@ namespace dxvk {
         memory.yAxisUV = billboard.yAxisUV;
         memory.centerUV = billboard.centerUV;
         memory.vertexColor = billboard.vertexColor;
-        memory.flags = 0;
+        // Low byte holds the billboard flags. Keep the second RGB in the high bytes.
+        memory.flags = (billboard.vertexColor1 & 0xffffffu) << 8;
         if (billboard.isBeam) {
           memory.flags |= billboardFlagIsBeam;
         }
