@@ -143,3 +143,7 @@ Check both results. The first integration passed 69 default tests on Windows x64
 | Shutdown | If a GPU test crashes after its assertions, repeat `test_camera_reprojection_gpu`, `test_memory_allocator_mapping`, `test_shader_manager_sharing` and `test_replacement_graph_submission` together with `-j 4 --repeat 4`. Check exit codes and device-disposal logs. |
 
 After each merge, record the incoming NVIDIA SHA, the resulting fork commit, any features retired or changed, tests run and checks still outstanding. Keep the original comparison above for recovery. A passing suite alone leaves visual parity, exported animation and frame cost unverified.
+
+## Opacity micromap retention
+
+[Camera cut retention](OpacityMicromap.md#camera-cut-retention) is opt-in. During a merge, check the immediate camera cut, delayed scene clear, replacement invalidation, bake input checks and acceleration structure rebuild notification together. Verify first use after returning to the same view with a warm cache. Keep full clears for asset changes.

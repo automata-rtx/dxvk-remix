@@ -84,6 +84,7 @@ namespace dxvk {
     , numTriangles(ommRequest.numTriangles)
     , ommFormat(ommRequest.ommFormat) {
     useVertexAndTextureOperations = enableVertexAndTextureOperations;
+    retainable = ommRequest.retainable;
     const uint32_t maxSubdivisionLevel =
       ommFormat == VkOpacityMicromapFormatEXT::VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT
       ? device.properties().extOpacityMicromapProperties.maxOpacity2StateSubdivisionLevel
@@ -108,7 +109,8 @@ namespace dxvk {
   }
 
   bool OpacityMicromapCacheItem::isCompatibleWithOmmRequest(const OmmRequest& ommRequest) {
-    return ommRequest.ommFormat == ommFormat &&
+    return ommRequest.retainable == retainable &&
+           ommRequest.ommFormat == ommFormat &&
            ommRequest.numTriangles == numTriangles;
   }
 
@@ -290,6 +292,13 @@ namespace dxvk {
   void OpacityMicromapManager::onDestroy() {
   }
 
+  #include "rtx_omm_cut_retention.inl"
+
+  static bool cutRetentionEnabled() {
+    return OpacityMicromapOptions::Cache::retainOnCameraCut() &&
+           !OpacityMicromapOptions::Cache::hashInstanceIndexOnly();
+  }
+
   OmmRequest::OmmRequest(const RtInstance& _instance, const InstanceManager& instanceManager, uint32_t _quadSliceIndex)
     : instance(_instance)
     , quadSliceIndex(_quadSliceIndex) {
@@ -326,7 +335,12 @@ namespace dxvk {
       hashSourceData.numTriangles = instance.getBlas()->modifiedGeometryData.calculatePrimitiveCount();
       hashSourceData.texCoordHash = instance.getTexcoordHash();
       hashSourceData.indexHash = instance.getIndexHash();
-      // ToDo add vertexOpacityHash
+      if (cutRetentionEnabled()) {
+        // Ordinary mesh requests leave the billboard opacity field unused.
+        // Extend their key only when all extra opacity inputs can be verified.
+        hashSourceData.vertexOpacityHash = cutRetentionSignature(instanceManager.device(), instance);
+        retainable = hashSourceData.vertexOpacityHash != kEmptyHash;
+      }
     }
 
     // Select OmmFormat for the OMM request
@@ -553,6 +567,47 @@ namespace dxvk {
     return static_cast<uint32_t>(round(pow(4, subdivisionLevel)));
   }
 
+  bool OpacityMicromapManager::canRetainOnCameraCut() const {
+    return cutRetentionEnabled();
+  }
+
+  void OpacityMicromapManager::clearForCameraCut() {
+    if (!canRetainOnCameraCut()) {
+      clear();
+      return;
+    }
+
+    const size_t before = m_ommCache.size();
+    if (m_leastRecentlyUsedList.size() != before) {
+      clear();
+      return;
+    }
+    // Each victim follows normal pin checks, LRU removal and deferred memory release.
+    // Walk the list rather than the hash table, whose iterators may be invalidated.
+    for (auto it = m_leastRecentlyUsedList.begin(); it != m_leastRecentlyUsedList.end(); ) {
+      auto entry = m_ommCache.find(*it++);
+      if (entry == m_ommCache.end()) {
+        clear();
+        return;
+      }
+      auto& item = entry->second;
+      if (item.cacheState != OpacityMicromapCacheState::eStep4_Ready ||
+          !item.retainable || !item.blasOmmBuffers.ptr()) {
+        destroyOmmData(entry);
+        continue;
+      }
+
+      item.reuse = OpacityMicromapCacheItem::Reuse::Pending;
+      item.awaitingFirstUse = true;
+    }
+
+    clearInstanceData();
+    m_blackListedList.clear();
+    if (OpacityMicromapOptions::Cache::traceCameraCutRetention())
+      Logger::info(str::format("[OMM cut] frame=", m_device->getCurrentFrameId(),
+                               " retained=", m_ommCache.size(), " previous=", before));
+  }
+
   void OpacityMicromapManager::clear() {
     m_unprocessedList.clear();
     m_bakedList.clear();
@@ -568,7 +623,17 @@ namespace dxvk {
     }
 
     m_ommCache.clear();
+    clearInstanceData();
+    m_memoryManager.releaseAll();
+    m_amountOfMemoryMissing = 0;
 
+    // There's no need to clear m_blackListedList
+  }
+
+  void OpacityMicromapManager::clearInstanceData() {
+    m_instancesToDestroy.clear();
+    m_boundOmmsRequireSynchronization = false;
+    // Keep m_boundOMMs through onFrameStart for previous TLAS resource tracking.
 #ifdef VALIDATION_MODE
     // Delink instances so that the assert on cache data destruction doesn't trigger
     for (auto& sourceData : m_cachedSourceData) {
@@ -590,11 +655,6 @@ namespace dxvk {
     m_ommCandidates.clear();
 
     m_ommGeneration++;
-
-    m_memoryManager.releaseAll();
-    m_amountOfMemoryMissing = 0;
-
-    // There's no need to clear m_blackListedList
   }
 
   void OpacityMicromapManager::showImguiSettings() const {
@@ -1604,6 +1664,15 @@ namespace dxvk {
         return false;
       }
 
+      // Registration can happen a frame after the BLAS was created, including
+      // on the static path. Ask the existing build notification to rebind once.
+      // A shared key may see new instances every frame. Trigger only once per cut.
+      if (ommCacheItem.reuse == OpacityMicromapCacheItem::Reuse::Pending &&
+          OpacityMicromapOptions::enableBinding()) {
+        ommCacheItem.reuse = OpacityMicromapCacheItem::Reuse::Requested;
+        m_hasNewlyBuiltOmms = true;
+      }
+
       if (ommCacheItem.cacheState == OpacityMicromapCacheState::eStep1_Baking) {
         auto sourceDataIter = m_cachedSourceData.find(ommSrcHash);
 
@@ -1661,6 +1730,15 @@ namespace dxvk {
       }
 
       OpacityMicromapCacheItem& ommCacheItem = ommCacheItemIter->second;
+      // Only a BLAS that survived binding and was used can reach this point.
+      if (ommCacheItem.awaitingFirstUse) {
+        ommCacheItem.awaitingFirstUse = false;
+        if (OpacityMicromapOptions::Cache::traceCameraCutRetention())
+          Logger::info(str::format("[OMM used] frame=", currentFrameIndex,
+                                   " triangles=", ommCacheItem.numTriangles,
+                                   " retained=", ommCacheItem.reuse != OpacityMicromapCacheItem::Reuse::Cold,
+                                   " eligible=", ommCacheItem.retainable, " hash=", boundOmm->sourceHash));
+      }
       ommCacheItem.lastUseFrameIndex = currentFrameIndex;
       m_leastRecentlyUsedList.splice(m_leastRecentlyUsedList.end(), m_leastRecentlyUsedList, ommCacheItem.leastRecentlyUsedListIter);
     }
@@ -1962,6 +2040,13 @@ namespace dxvk {
 
     if (!areInstanceTexturesResident(instance, textures)) {
       return OmmResult::DependenciesUnavailable;
+    }
+
+    // A bake can span many frames. Discard mixed inputs before dispatching a chunk.
+    if (ommCacheItem.retainable) {
+      const OmmRequest current(instance, m_device->getCommon()->getSceneManager().getInstanceManager());
+      if (!current.retainable || current.ommSrcHash != ommSrcHash)
+        return OmmResult::Rejected;
     }
 
     // Check if the data has already been calculated
@@ -2467,6 +2552,7 @@ namespace dxvk {
     // Clear caches if we need to rebuild OMMs
     {
       bool forceRebuildOMMs = OpacityMicromapOptions::enableResetEveryFrame();
+      forceRebuildOMMs |= hasValueChanged(canRetainOnCameraCut(), m_prevRetention);
       forceRebuildOMMs |= hasValueChanged(OpacityMicromapOptions::Building::ConservativeEstimation::enable(), 
                                           m_prevConservativeEstimationEnable);
       forceRebuildOMMs |= hasValueChanged(OpacityMicromapOptions::Building::ConservativeEstimation::maxTexelTapsPerMicroTriangle(), 
