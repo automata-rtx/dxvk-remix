@@ -71,6 +71,19 @@ namespace {
 
 namespace dxvk {
   namespace {
+    // Private x64 tags in the saved draw material. Family order matches Aurora.
+    constexpr float kDryGround = -0x444305;
+    constexpr float kBark = -0x444306;
+    constexpr float kStone = -0x444307;
+
+    float legacySurfaceRoughness(const LegacyMaterialData& legacy) {
+      const float tag = legacy.getLegacyMaterial().Emissive.a;
+      if (tag == kDryGround) return 0.90f;
+      if (tag == kBark) return 0.85f;
+      if (tag == kStone) return 0.80f;
+      return 0.f;
+    }
+
     // Stable per-material targets for one rd.bmd body. Snapshot readiness for
     // the whole frame so a load cannot replace half a body or half a GX group.
     constexpr uint64_t kBulblinBase = 0x4455534b52440100ull;
@@ -88,6 +101,16 @@ namespace dxvk {
   // Dusklight x64 only. The host saves/restores the material around one ordinary
   // indexed draw. The D3D9 frontend already snapshots it into LegacyMaterialData.
   // No pending "next draw" state can escape a rejected draw or a command list.
+  extern "C" __declspec(dllexport) HRESULT WINAPI DusklightSurfaceFamilyV1(
+    IDirect3DDevice9* device, const D3DMATERIAL9* previous, DWORD family) {
+    constexpr float tags[] = { kDryGround, kBark, kStone };
+    if (!device || !previous || previous->Emissive.a < 0.f || family == 0 || family > std::size(tags))
+      return D3DERR_INVALIDCALL;
+    D3DMATERIAL9 tagged = *previous;
+    tagged.Emissive.a = tags[family - 1];
+    return device->SetMaterial(&tagged);
+  }
+
   extern "C" __declspec(dllexport) HRESULT WINAPI DusklightWaterV3(
     IDirect3DDevice9* device, DWORD argb, DWORD opacity, DWORD densityPercent, DWORD scattering) {
     if (!device || opacity > 255 || densityPercent > 300 || scattering > 1)
@@ -1179,6 +1202,9 @@ namespace dxvk {
     if (input.getMaterialData().isDusklightWater()) {
       const auto& water = input.getMaterialData().getLegacyMaterial();
       legacyMaterialIdentityHash = XXH3_64bits_withSeed(&water, sizeof(water), legacyMaterialIdentityHash);
+    } else if (const float roughness = legacySurfaceRoughness(input.getMaterialData())) {
+      // Invalidate reused fallback values without changing mod lookup or capture IDs.
+      legacyMaterialIdentityHash = XXH3_64bits_withSeed(&roughness, sizeof(roughness), legacyMaterialIdentityHash);
     } else {
       // Only the preservation key changes. Replacement and capture hashes
       // continue to identify the original texture even when the lamp is off.
@@ -1350,7 +1376,7 @@ namespace dxvk {
       return medium;
     }
 
-    // Generate emission only on the legacy fallback after replacement lookup.
+    // Apply generated properties only on the legacy fallback after replacement lookup.
     auto opaque = legacy.as<OpaqueMaterialData>();
     if (legacy.groundBlend && !input.isGeometryOverriden()) {
       // The opaque conversion already binds both original textures. Respect
@@ -1371,6 +1397,12 @@ namespace dxvk {
     if (dusklight::applyEmission(legacy, opaque, input.getGeometryData().color0Buffer.defined()) &&
         legacy.textureColorArg1Source == RtTextureArgSource::VertexColor0) {
       dusklightSurface = DusklightSurface::VertexEmitter;
+    } else if (const float roughness = legacySurfaceRoughness(legacy)) {
+      if (!input.isGeometryOverriden() && !legacy.blendMode.enableBlending && !legacy.alphaTestEnabled &&
+          legacy.getColorTexture().isValid() && !legacy.getColorTexture2().isValid()) {
+        opaque.setRoughnessConstant(roughness);
+        opaque.setMetallicConstant(0.f);
+      }
     }
     return opaque;
   }
