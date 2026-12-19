@@ -441,6 +441,10 @@ namespace dxvk {
   }
 
   void SceneManager::clear(Rc<DxvkContext> ctx, bool needWfi) {
+    clearScene(ctx, needWfi, false);
+  }
+
+  void SceneManager::clearScene(Rc<DxvkContext> ctx, bool needWfi, bool cameraCutOnly) {
     ScopedCpuProfileZone();
 
     // The GPU-resident scene's resources live until the API destroys them,
@@ -476,8 +480,12 @@ namespace dxvk {
     m_drawCallTracker.clear();
 
     // Called before instance manager's clear, so that it resets all tracked instances in Opacity Micromap manager at once
-    if (m_opacityMicromapManager.get())
-      m_opacityMicromapManager->clear();
+    if (m_opacityMicromapManager) {
+      if (cameraCutOnly && m_opacityMicromapManager->canRetainOnCameraCut())
+        m_opacityMicromapManager->clearForCameraCut();
+      else
+        m_opacityMicromapManager->clear();
+    }
 
     // Invalidate AccelManager's bucket cache before InstanceManager::clear() deletes
     // every RtInstance. The cache holds raw RtInstance* in m_cachedBuckets[].instances /
@@ -885,7 +893,8 @@ namespace dxvk {
     const bool appliedRebuild = m_pReplacer->applyPendingRebuilds(ctx, changes);
     const bool sceneCleared = m_enqueueDelayedClear || changedSync;
     if (sceneCleared) {
-      clear(ctx, true);
+      // Asset invalidation wins even if it coincides with a camera cut.
+      clearScene(ctx, true, m_enqueueDelayedClear && !changedSync && !appliedRebuild);
       m_enqueueDelayedClear = false;
     } else if (appliedRebuild) {
       invalidateChangedReplacements(changes);
@@ -3148,8 +3157,8 @@ namespace dxvk {
     // Initialize/remove opacity micromap manager
     if (RtxOptions::getEnableOpacityMicromap()) {
       if (!m_opacityMicromapManager.get() || 
-          // Reset the manager on camera cuts
-          m_enqueueDelayedClear) {
+          // Retention still clears instance state after the cut frame's GPU work finishes.
+          (m_enqueueDelayedClear && !m_opacityMicromapManager->canRetainOnCameraCut())) {
         if (m_opacityMicromapManager.get())
           m_instanceManager.removeEventHandler(m_opacityMicromapManager.get());
 

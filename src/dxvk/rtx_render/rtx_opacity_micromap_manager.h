@@ -70,6 +70,10 @@ namespace dxvk {
       RTX_OPTION("rtx.opacityMicromap.cache", int, minUsageFrameAgeBeforeEviction, 60 * 15, 
                  "Min Opacity Micromap usage frame age before eviction.\n"
                  "Opacity Micromaps unused longer than this can be evicted when freeing up memory for new Opacity Micromaps.");
+      RTX_OPTION("rtx.opacityMicromap.cache", bool, retainOnCameraCut, false,
+                 "Experimentally reuse synchronized, input-validated cutout micromaps after camera cuts.");
+      RTX_OPTION("rtx.opacityMicromap.cache", bool, traceCameraCutRetention, false,
+                 "Log camera-cut retention counts and the first BLAS reuse of each cold or retained micromap.");
       RTX_OPTION("rtx.opacityMicromap.cache", bool, hashInstanceIndexOnly, false,
                  "Uses instance index as an Opacity Micromap hash.");
 
@@ -246,6 +250,7 @@ namespace dxvk {
     static const uint32_t kInvalidIndex = UINT32_MAX;
     const RtInstance& instance;
     const uint32_t quadSliceIndex = kInvalidIndex;    // Index of instance's quad tracked by this object
+    bool retainable = false;
     XXH64_hash_t ommSrcHash = kEmptyHash;
     uint32_t numTriangles = UINT32_MAX;
     VkOpacityMicromapFormatEXT ommFormat = VK_OPACITY_MICROMAP_FORMAT_MAX_ENUM_EXT;
@@ -265,6 +270,10 @@ namespace dxvk {
 
     Rc<DxvkOpacityMicromap> blasOmmBuffers;
     bool useVertexAndTextureOperations = false;
+    bool retainable = false;
+    enum class Reuse : uint8_t { Cold, Pending, Requested };
+    Reuse reuse = Reuse::Cold;
+    bool awaitingFirstUse = true;
     uint32_t lastUseFrameIndex = kInvalidFrameIndex;
     uint16_t subdivisionLevel = UINT16_MAX;
     uint32_t numTriangles = UINT32_MAX;
@@ -298,6 +307,9 @@ namespace dxvk {
     , blasOmmBuffers(src.blasOmmBuffers)
     , ommArrayBuffer(src.ommArrayBuffer)
     , useVertexAndTextureOperations(src.useVertexAndTextureOperations)
+    , retainable(src.retainable)
+    , reuse(src.reuse)
+    , awaitingFirstUse(src.awaitingFirstUse)
     , subdivisionLevel(src.subdivisionLevel)
     , ommFormat(src.ommFormat)
     , leastRecentlyUsedListIter(src.leastRecentlyUsedListIter)
@@ -423,6 +435,10 @@ namespace dxvk {
     // but it must not be used to skip onFrameStart() call
     bool isActive() const;
 
+    // Camera cuts still discard every instance and pending job.
+    bool canRetainOnCameraCut() const;
+    void clearForCameraCut();
+
     // Clears all built data and tracked instance state
     void clear();
 
@@ -452,8 +468,7 @@ namespace dxvk {
     // the candidate set is small.  Called once per frame from the accel manager.
     void processOmmCandidates(const InstanceManager& instanceManager, const std::vector<TextureRef>& textures);
 
-    // Returns true if any OMMs transitioned to the Built state this frame,
-    // meaning affected BLASes should be rebuilt to bind them.
+    // Both new builds and ready hits on retained OMMs can require a BLAS rebind.
     bool hasNewlyBuiltOmms() const { return m_hasNewlyBuiltOmms; }
 
     // Returns true if all BLASes need to be rebuilt, because OMM options changed
@@ -473,6 +488,8 @@ namespace dxvk {
     // invalidate stale retain-mode flags after cache resets.
     uint32_t getOmmGeneration() const { return m_ommGeneration; }
   private:
+    void clearInstanceData();
+
     typedef fast_unordered_cache<OpacityMicromapCacheItem> OpacityMicromapCache;
 
     struct InstanceOmmRequests {
@@ -636,14 +653,13 @@ namespace dxvk {
     // processOmmCandidates().
     std::unordered_set<RtInstance*> m_ommCandidates;
 
-    // Set to true whenever buildOpacityMicromapsInternal transitions any OMM to
-    // the Built state.  The accel manager uses this to force a scene rebuild so
-    // the newly-built OMMs get bound to BLASes.
+    // Coalesces builds and retained cache hits into one pending rebind per frame.
     bool m_hasNewlyBuiltOmms = false;
 
     // Set when OMM option changes require all BLASes to be rebuilt,
     // or when a cache item that has been bound is destroyed, so BLASes release its micromap.
     bool m_needsBlasRebuild = false;
+    bool m_prevRetention = canRetainOnCameraCut();
 
     // Generation counter incremented on clear().  Invalidates stale
     // ommBuildRequested flags on instances without iterating them.

@@ -432,6 +432,7 @@ private:
                                      DusklightSurface& dusklightSurface);
   
   const uint32_t kInvalidMaterialCacheIndex = UINT32_MAX;
+  void clearScene(Rc<DxvkContext> ctx, bool needWfi, bool cameraCutOnly);
   bool m_enqueueDelayedClear = false;
   bool m_previousFrameSceneAvailable = false;
 

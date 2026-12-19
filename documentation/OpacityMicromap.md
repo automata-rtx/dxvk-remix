@@ -12,3 +12,11 @@ To take the best advantage of OMMs, author your assets considering following:
 
 Caveats:
 - Similar to other instance tracking cases in Remix, the runtime hashes OMM signatures and uses the hashes to differentiate among the OMMs. However, although it's rarely the case, but should two OMMs hash collide they will be treated as equal. This will result in an incorrect OMM being bound for a triangle and, thus, having wrong opacity cutouts being applied. In that case, a triangle can appear transparent in areas where it should be opaque. If that happens, tag such texture as [rtx.opacityMicromapIgnoreTextures](../RtxOptions.md) to avoid generating OMMs for them and report this as an issue on github.
+
+## Camera cut retention
+
+Set `rtx.opacityMicromap.cache.retainOnCameraCut = True` in a game profile and restart to reuse eligible ready OMMs across ordinary camera cuts. Default is `False`. This helps recovery after a cut when the same cutouts return. It does not accelerate the initial bake. The normal memory budget and eviction rules still apply. Instance-only hashing disables retention.
+
+The [eligibility checks](../src/dxvk/rtx_render/rtx_omm_cut_retention.inl) target single-texture alpha-tested triangle lists with stable UV and index hashes. The key also covers image and view identity, sampler addressing, thresholds and vertex operation mode. Validate that the game does not rewrite opacity in place under an unchanged image identity before enabling. Pending jobs and instance references are discarded. Explicit clears and asset invalidation still flush the cache.
+
+For diagnosis, enable `rtx.opacityMicromap.cache.traceCameraCutRetention = True`. Compare `[OMM cut]` counts with subsequent `[OMM used]` entries showing `retained=1`. A surviving key alone cannot prove reuse. Leave tracing off for timings. Compare retention off and on while keeping OMM generation and binding enabled in both runs.
