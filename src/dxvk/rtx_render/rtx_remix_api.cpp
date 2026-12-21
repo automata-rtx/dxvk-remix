@@ -26,6 +26,7 @@
 #include "rtx_asset_replacer.h"
 #include "rtx_context.h"
 #include "rtx_dusklight_bulblin.h"
+#include "rtx_dusklight_physical_sky.h"
 #include "rtx_sky_compositor.h"
 #include "rtx_light_manager.h"
 #include "rtx_objectpicking.h"
@@ -59,6 +60,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -2684,6 +2687,53 @@ extern "C"
     const bool valid = !fog || fog->valid();
     remixDevice->RTX().SetDusklightFog(valid && fog ? *fog : dxvk::DusklightFogV1Data {});
     return valid ? S_OK : E_INVALIDARG;
+  }
+
+  // Accept only snapshots for the registered D3D9 device. S_FALSE tells the
+  // game to draw its original sky when path tracing is currently disabled.
+  static HRESULT submitPhysicalSky(IDirect3DDevice9* device, const dxvk::DusklightPhysicalSkyV1* sky,
+                                   const dxvk::DusklightSkyClouds* clouds, bool v2) {
+    if (!device) {
+      return E_INVALIDARG;
+    }
+    std::lock_guard lock { s_mutex };
+    auto* remixDevice = tryAsDxvk();
+    if (device != remixDevice) {
+      return D3DERR_INVALIDCALL;
+    }
+    HRESULT result = S_OK;
+    std::shared_ptr<const dxvk::DusklightSkyClouds> placement;
+    if ((sky && !sky->valid()) || (v2 && bool(sky) != bool(clouds))) {
+      result = E_INVALIDARG;
+    } else if (sky && !dxvk::RtxOptions::enableRaytracing()) {
+      result = S_FALSE;
+    } else if (clouds) {
+      try {
+        placement = dxvk::copyDusklightSkyClouds(*clouds);
+        if (!placement)
+          result = E_INVALIDARG;
+      } catch (const std::bad_alloc&) {
+        result = E_OUTOFMEMORY;
+      }
+    }
+    // Queue sky and placement atomically. A rejected submission must also
+    // clear any prior override in this frame before the raster fallback.
+    const bool active = sky && result == S_OK;
+    remixDevice->EmitCs([snapshot = active ? *sky : dxvk::DusklightPhysicalSkyV1 {},
+                         placement = std::move(placement)](dxvk::DxvkContext* ctx) mutable {
+      static_cast<dxvk::RtxContext*>(ctx)->setDusklightPhysicalSky(snapshot, std::move(placement));
+    });
+    return result;
+  }
+
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightPhysicalSkyV1(
+      IDirect3DDevice9* device, const dxvk::DusklightPhysicalSkyV1* sky) {
+    return submitPhysicalSky(device, sky, nullptr, false);
+  }
+
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightPhysicalSkyV2(
+      IDirect3DDevice9* device, const dxvk::DusklightPhysicalSkyV1* sky, const dxvk::DusklightSkyClouds* clouds) {
+    return submitPhysicalSky(device, sky, clouds, true);
   }
 
   // Queue the sky state before the first draw that can trigger injection.

@@ -1,0 +1,211 @@
+#pragma once
+
+// S. Hillaire, A Scalable and Production Ready Sky and Atmosphere Rendering
+// Technique (EGSR 2020), sections 4 and 5.2/3/5. Distances are in km.
+// https://sebh.github.io/publications/egsr2020.pdf
+static const float AtmoGround = 6360.0;
+static const float AtmoTop = 6460.0;
+static const float AtmoPi = 3.14159265;
+static const float AtmoIsotropic = 0.25 / AtmoPi;
+
+struct AtmoMedium
+{
+  float3 rayleigh;
+  float mie;
+  float3 extinction;
+};
+
+AtmoMedium atmoMedium(float height)
+{
+  AtmoMedium m;
+  m.rayleigh = float3(0.005802, 0.013558, 0.033100) * exp(-height / 8.0);
+  m.mie = 0.003996 * exp(-height / 1.2);
+  float ozone = saturate(1.0 - abs(height - 25.0) / 15.0);
+  m.extinction = m.rayleigh + m.mie / 0.9 + ozone * float3(0.000650, 0.001881, 0.000085);
+  return m;
+}
+
+// Integrate a constant source over a segment analytically. Avoid 1-exp(-x)
+// cancellation on very short segments and in thin upper air.
+float3 atmoSegment(inout float3 throughput, float3 extinction, float dt)
+{
+  float3 tr = exp(-extinction * dt);
+  float3 weight = throughput * select(extinction * dt < 0.001, float3(dt),
+                                      (1.0 - tr) / max(1e-10, extinction));
+  throughput *= tr;
+  return weight;
+}
+
+float atmoHorizonDistance(float radius)
+{
+  return sqrt(max(0.0, (radius - AtmoGround) * (radius + AtmoGround)));
+}
+
+float atmoExitDistance(float radius, float projected)
+{
+  return sqrt(max(0.0, projected * projected + (AtmoTop - radius) * (AtmoTop + radius))) - projected;
+}
+
+// Bruneton's transmittance coordinates: distance to the top boundary
+// between zenith and tangent, and distance to the geometric horizon.
+float3 atmoTransmittance(float2 uv)
+{
+  float horizon = atmoHorizonDistance(AtmoTop);
+  float rho = horizon * uv.y;
+  float r = sqrt(rho * rho + AtmoGround * AtmoGround);
+  float distance = lerp(AtmoTop - r, rho + horizon, uv.x);
+  float projected = ((AtmoTop - r) * (AtmoTop + r) - distance * distance) / max(2.0 * distance, 1e-5);
+  float3 opticalDepth = 0.0;
+  const int steps = 40;
+  [loop]
+  for (int i = 0; i < steps; ++i)
+  {
+    float t = (i + 0.5) * (distance / steps);
+    float h = sqrt(r * r + t * (2.0 * projected + t)) - AtmoGround;
+    opticalDepth += atmoMedium(max(0.0, h)).extinction;
+  }
+  return exp(-opticalDepth * (distance / steps));
+}
+
+float3 atmoSun(float r, float projected, Texture2D<float4> trans, SamplerState linearClamp)
+{
+  float rho = atmoHorizonDistance(r);
+  float horizon = atmoHorizonDistance(AtmoTop);
+  float nearDist = AtmoTop - r;
+  float u = (atmoExitDistance(r, projected) - nearDist) / (rho + horizon - nearDist);
+  float3 light = trans.SampleLevel(linearClamp, float2(u, rho / horizon), 0).rgb;
+  return projected < -rho ? float3(0) : light;
+}
+
+// Cached isotropic higher orders for unit sun illuminance (equations 5-10).
+// Integrate both the source and the unit response over a Fibonacci sphere.
+float3 atmoMulti(float2 uv, Texture2D<float4> trans, SamplerState linearClamp)
+{
+  float r = lerp(AtmoGround, AtmoTop, uv.y);
+  float sunY = uv.x * 2.0 - 1.0;
+  float sunX = sqrt(saturate(1.0 - sunY * sunY));
+  float3 source = 0.0;
+  float3 response = 0.0;
+  const int rays = 64;
+  const int steps = 16;
+  [loop]
+  for (int i = 0; i < rays; ++i)
+  {
+    float y = 2.0 * (i + 0.5) / rays - 1.0;
+    float x = sqrt(saturate(1.0 - y * y)) * cos(i * 2.39996323);
+    float mu = x * sunX + y * sunY;
+    float projected = r * y;
+    float d = projected * projected - (r - AtmoGround) * (r + AtmoGround);
+    bool ground = projected < 0.0 && d >= 0.0;
+    float distance = ground ? -projected - sqrt(max(d, 0.0)) : atmoExitDistance(r, projected);
+    float dt = distance / steps;
+    float3 tr = 1.0;
+    [loop]
+    for (int j = 0; j < steps; ++j)
+    {
+      float t = (j + 0.5) * dt;
+      float radius = sqrt(r * r + t * (2.0 * projected + t));
+      AtmoMedium m = atmoMedium(max(0.0, radius - AtmoGround));
+      float3 scatter = atmoSegment(tr, m.extinction, dt) * (m.rayleigh + m.mie);
+      response += scatter;
+      source += scatter * AtmoIsotropic * atmoSun(radius, r * sunY + t * mu, trans, linearClamp);
+    }
+    if (ground)
+    {
+      float p = r * sunY + distance * mu;
+      source += tr * (0.3 / AtmoPi) * saturate(p / AtmoGround) * atmoSun(AtmoGround, p, trans, linearClamp);
+    }
+  }
+  return source / max(rays - response, 0.001);
+}
+
+// The sky-view texture wraps in longitude and concentrates texels near the horizon.
+float3 atmoViewDir(float2 uv)
+{
+  float v = uv.y * 2.0 - 1.0;
+  float latitude = v * abs(v) * (0.5 * AtmoPi);
+  float azimuth = (uv.x - 0.5) * (2.0 * AtmoPi);
+  return float3(cos(latitude) * sin(azimuth), sin(latitude), cos(latitude) * cos(azimuth));
+}
+
+float2 atmoViewUv(float3 dir)
+{
+  float latitude = asin(clamp(dir.y, -1.0, 1.0));
+  float u = abs(dir.x) + abs(dir.z) > 0.0 ? atan2(dir.x, dir.z) : 0.0;
+  return 0.5 + float2(u / (2.0 * AtmoPi), 0.5 * sign(latitude) * sqrt(abs(latitude) * (2.0 / AtmoPi)));
+}
+
+float3 atmoSky(float3 dir, float3 sun, float3 zenith, float4 inner, float4 outer, float paletteMatch,
+               bool twilightHaze, float heightOffset, float hazeFalloff, Texture2D<float4> trans, Texture2D<float4> multi,
+               SamplerState linearClamp)
+{
+  // The artist's haze layers describe a broad elevation profile. At night
+  // they still define the sky even when sunlight cannot reach the air.
+  float y = max(0.0, dir.y);
+  float2 haze;
+  if (twilightHaze)
+  {
+    // Preserve the kasumi midpoints and the dark upper sky. Double the
+    // original fade widths and ease both ends to zero slope and curvature.
+    float h = 15075.0 * dir.y / max(length(dir.xz), 0.001) + heightOffset;
+    float2 midpoint = float2(4227, 1768);
+    float2 width = 2.0 * float2(4218, 1428);
+    float2 t = saturate(0.5 + (midpoint - h) / width);
+    haze = t * t * t * (t * (6.0 * t - 15.0) + 10.0);
+  }
+  else
+  {
+    // Accelerate only the broad inner fade with elevation. The cubic
+    // leaves both the horizon value and its slope unchanged. Zero is V1.
+    haze = exp(float2(-4.0 - 20.0 * hazeFalloff * y * y, -14.0) * y);
+  }
+  float3 target = lerp(zenith, inner.rgb, inner.a * haze.x);
+  target = lerp(target, outer.rgb, outer.a * haze.y);
+  float below = smoothstep(0.0, 0.28, -dir.y);
+  float3 ground = (zenith + target) * 0.08;
+  float daylight = smoothstep(-0.13, 0.0, sun.y);
+  if (daylight <= 0.0 || below >= 1.0)
+  {
+    return lerp(target, ground, below);
+  }
+
+  // Ground observer. Continue the horizon a short way under the map edge.
+  float mu = clamp(dot(dir, sun) - min(0.0, dir.y) * sun.y, -1.0, 1.0);
+  float phaseR = (3.0 / (16.0 * AtmoPi)) * (1.0 + mu * mu);
+  const float g = 0.8;
+  float q = 1.0 + g * g - 2.0 * g * mu;
+  float phaseM = phaseR * (2.0 * (1.0 - g * g) / (2.0 + g * g)) * rsqrt(q * q * q);
+  float distance = atmoExitDistance(AtmoGround, AtmoGround * y);
+  float3 tr = 1.0;
+  float3 sky = 0.0;
+  float3 reference = 0.0;
+  const int steps = 16;
+  float start = 0.0;
+  [loop]
+  for (int i = 1; i <= steps; ++i)
+  {
+    float end = distance * (i * i / float(steps * steps));
+    float t = 0.5 * (start + end);
+    float r = sqrt(AtmoGround * AtmoGround + t * (2.0 * AtmoGround * y + t));
+    float h = max(0.0, r - AtmoGround);
+    AtmoMedium m = atmoMedium(h);
+    float3 weight = atmoSegment(tr, m.extinction, end - start);
+    float p = AtmoGround * sun.y + t * mu;
+    float3 direct = atmoSun(r, p, trans, linearClamp);
+    float3 indirect = multi.SampleLevel(linearClamp, float2(0.5 + 0.5 * p / r, h / (AtmoTop - AtmoGround)), 0).rgb;
+    sky += weight * ((m.rayleigh * phaseR + m.mie * phaseM) * direct + (m.rayleigh + m.mie) * indirect);
+
+    // Direction-neutral reference at this elevation, excluding the solar
+    // lobe. Reuse the ray integration instead of marching three extra rays.
+    float3 sunlight = atmoSun(r, r * sun.y, trans, linearClamp);
+    reference += weight * (m.rayleigh + m.mie) * (AtmoIsotropic * sunlight + indirect);
+    start = end;
+  }
+  // Normalize against a broad sky, preserving directional HDR contrast.
+  // A small floor and a soft shoulder bound channel gains around sunset.
+  float3 ratio = (sky + 0.001) / (reference + 0.001);
+  ratio /= 1.0 + 0.08 * max(0.0, ratio - 1.0);
+  float3 matched = target * ratio;
+  float3 color = lerp(5.0 * sky, matched, saturate(paletteMatch));
+  return lerp(lerp(target, color, daylight), ground, below);
+}

@@ -507,6 +507,14 @@ namespace dxvk {
 
     compositeArgs.skyBrightness = RtxOptions::skyBrightness() * sceneManager.getSkyCompositor().getTwilightSkyScale().visible;
     compositeArgs.skyUseProbeForPrimaryRays = skyUseProbeForPrimaryRays();
+    if (const auto* sky = ctx->physicalSky()) {
+      compositeArgs.skyUseProbeForPrimaryRays = true;
+      compositeArgs.physicalSky = true;
+      compositeArgs.moonPhase = sky->weather[3];
+      compositeArgs.discIntensity = sky->controls[3] > 0.f ? 0.f : sky->controls[1];
+      std::memcpy(&compositeArgs.sunDisc, sky->sun, sizeof(sky->sun));
+      std::memcpy(&compositeArgs.moonDisc, sky->moon, sizeof(sky->moon));
+    }
 
     const bool sparseRenderingEnabled = rtOutput.m_raytraceArgs.sparseRenderingArgs.mode != SparseRenderingMode::Off;
 

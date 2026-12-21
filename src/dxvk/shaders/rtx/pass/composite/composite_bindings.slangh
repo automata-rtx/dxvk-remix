@@ -117,7 +117,7 @@ layout(binding = COMPOSITE_PRIMARY_SURFACE_FLAGS_INPUT)
 Texture2D<uint> PrimarySurfaceFlags;
 
 layout(binding = COMPOSITE_SKY_PROBE_TEXTURE)
-SamplerCube<float3> SkyProbe;
+SamplerCube<float4> SkyProbe;
 
 // Inputs/Outputs
 layout(binding = COMPOSITE_PRIMARY_ALBEDO_INPUT_OUTPUT)

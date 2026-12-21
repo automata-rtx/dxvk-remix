@@ -1,0 +1,15 @@
+float cloudHash(float2 p)
+{
+  float3 h = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+  h += dot(h, h.yzx + 33.33);
+  return frac((h.x + h.y) * h.z);
+}
+
+float cloudNoise(float2 x)
+{
+  float2 i = floor(x);
+  float2 t = frac(x);
+  t = t * t * (3.0 - 2.0 * t);
+  return lerp(lerp(cloudHash(i), cloudHash(i + float2(1, 0)), t.x),
+              lerp(cloudHash(i + float2(0, 1)), cloudHash(i + 1), t.x), t.y);
+}

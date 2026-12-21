@@ -78,6 +78,7 @@
 
 // Destructor requires the struct definitions
 #include "rtx_sky.h"
+#include "rtx_dusklight_atmosphere.h"
 
 namespace dxvk {
 
@@ -706,7 +707,12 @@ namespace dxvk {
       if (getSceneManager().hasRenderableScene()) {
 
         onInjectRtxFrameBegin(downscaledExtent, targetImage->info().extent);
-        rasterizePendingExternalSkyDraws();
+        if (physicalSky()) {
+          discardPendingExternalSkyDraws();
+          renderPhysicalSky();
+        } else {
+          rasterizePendingExternalSkyDraws();
+        }
 
         Resources::RaytracingOutput& rtOutput = getResourceManager().getRaytracingOutput();
 

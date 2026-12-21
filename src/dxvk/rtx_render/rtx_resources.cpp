@@ -1160,6 +1160,8 @@ namespace dxvk {
 
   Resources::Resource Resources::getSkyProbe(Rc<DxvkContext> ctx, VkFormat format) {
     if (format == VK_FORMAT_UNDEFINED) {
+      if (m_physicalProbeFrame == ctx->getDevice()->getCurrentFrameId() && m_physicalProbe.isValid())
+        return m_physicalProbe;
       return m_skyProbe;
     }
 

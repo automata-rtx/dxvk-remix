@@ -591,6 +591,10 @@ namespace dxvk
     // A call with a format selects the image that later calls without a format return.
     // Images of the two most recent formats are kept, because a game sky and a Remix API sky use different formats.
     Resources::Resource getSkyProbe(Rc<DxvkContext> ctx, VkFormat format = VK_FORMAT_UNDEFINED);
+    void publishPhysicalSky(const Resource& probe, uint32_t frame) {
+      m_physicalProbe = probe;
+      m_physicalProbeFrame = frame;
+    }
     Resources::Resource getSkyMatte(Rc<DxvkContext> ctx, VkFormat format = VK_FORMAT_UNDEFINED);
     Rc<DxvkImageView> getCompatibleViewForView(const Rc<DxvkImageView>& view, VkFormat format);
 
@@ -698,6 +702,8 @@ namespace dxvk
     Rc<DxvkImageView> m_whiteTexView;
 
     Resources::Resource m_skyProbe;
+    Resource m_physicalProbe;
+    uint32_t m_physicalProbeFrame = ~0u;
     Resources::Resource m_skyMatte;
     Resources::Resource m_previousSkyProbe;
     Resources::Resource m_previousSkyMatte;

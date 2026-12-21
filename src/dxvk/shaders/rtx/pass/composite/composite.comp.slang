@@ -621,6 +621,39 @@ void applyVolumetricLighting(
   radianceOutput += remodulatedTotalSecondaryRadiance * volumeAttenuation;
 }
 
+// The sun and moon illuminate surfaces through the existing directional
+// lights. Keep their sharp cores camera-only to avoid double counting.
+float3 dusklightCelestial(float3 direction)
+{
+  float3 sun = cb.sunDisc.xyz;
+  float3 moon = cb.moonDisc.xyz;
+  float r = length(direction - sun);
+  float3 warm = lerp(float3(1.0, 0.38, 0.11), float3(1.0, 0.91, 0.73), smoothstep(0.0, 0.35, sun.y));
+  float3 light = warm * cb.sunDisc.w * (12.0 * (1.0 - smoothstep(0.013, 0.015, r)) + 0.55 * exp(-r * 30.0));
+  float m = length(direction - moon);
+  if (m < 0.15 && cb.moonDisc.w > 0)
+  {
+    float phase = 6.2831853 * cb.moonPhase;
+    float3 right = normalize(float3(moon.z, 0, -moon.x) + float3(0.00001, 0, 0));
+    float x = dot(direction, right) / 0.023;
+    float z = sqrt(saturate(1.0 - m * m / (0.023 * 0.023)));
+    float lit = smoothstep(-0.05, 0.05, x * sin(phase) + z * cos(phase));
+    float disc = (0.035 + 1.5 * lit) * (1.0 - smoothstep(0.022, 0.024, m));
+    light += float3(0.78, 0.86, 1.0) * cb.moonDisc.w * (disc + 0.08 * exp(-m * 38.0));
+  }
+  if (sun.y < 0 && direction.y > 0.03 && m > 0.03)
+  {
+    float2 grid = 220.0 * direction.xz / (1.0 + direction.y);
+    float3 h = frac(floor(grid).xyx * float3(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    float star = frac((h.x + h.y) * h.z);
+    float2 offset = frac(grid) - 0.5;
+    light += smoothstep(0.985, 1.0, star) * exp(-dot(offset, offset) * 135.0)
+      * smoothstep(0.0, 0.3, direction.y) * smoothstep(0.0, 0.2, -sun.y);
+  }
+  return light * cb.discIntensity;
+}
+
 // Returns the sky radiance it added.
 vec3 applySkyContribution(
   uint2 pixelCoordinate,
@@ -639,7 +672,13 @@ vec3 applySkyContribution(
   vec3 skyContribution;
   if (cb.skyUseProbeForPrimaryRays)
   {
-    skyContribution = cb.skyBrightness * SkyProbe.SampleLevel(primaryRayDirections.worldDirection, 0) * volumeAttenuation;
+    float4 probe = SkyProbe.SampleLevel(primaryRayDirections.worldDirection, 0);
+    float3 sky = probe.rgb;
+    if (cb.physicalSky && cb.discIntensity > 0.0)
+    {
+      sky += probe.a * dusklightCelestial(primaryRayDirections.worldDirection);
+    }
+    skyContribution = cb.skyBrightness * sky * volumeAttenuation;
   }
   else
   {

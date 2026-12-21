@@ -26,6 +26,7 @@
 #include "rtx_asset_exporter.h"
 #include "rtx_camera_manager.h"
 #include "rtx_dusklight_bloom.h"
+#include "rtx_dusklight_physical_sky.h"
 #include "rtx/pass/nrd_args.h"
 
 #include <array>
@@ -47,6 +48,7 @@ namespace dxvk {
   class TerrainBaker;
   struct ExternalDrawState;
   struct PendingExternalSkyDraws;
+  struct DusklightSkyClouds;
 
   struct D3D9RtxVertexCaptureData;
   struct D3D9SharedPS;
@@ -97,6 +99,8 @@ namespace dxvk {
       */
     void injectRTX(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage = nullptr);
     void setDusklightBloom(const DusklightBloomState& state);
+    void setDusklightPhysicalSky(const DusklightPhysicalSkyV1& sky, std::shared_ptr<const DusklightSkyClouds> clouds = nullptr);
+    const DusklightPhysicalSkyV1* physicalSky() const;
     void endFrame(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage = nullptr, bool callInjectRtx = true);
 
     void onPresent(Rc<DxvkImage> targetImage = nullptr);
@@ -248,6 +252,15 @@ namespace dxvk {
 
     uint32_t m_frameLastInjected = kInvalidFrameIndex;
     DusklightBloomState m_dusklightBloom;
+    void renderPhysicalSky();
+    DusklightPhysicalSkyV1 m_physicalSky = {};
+    std::shared_ptr<const DusklightSkyClouds> m_physicalClouds;
+    Resources::Resource m_atmosphereCloudMap;
+    Rc<DxvkBuffer> m_atmosphereCloudBuffer;
+    uint32_t m_physicalSkyFrame = kInvalidFrameIndex;
+    Resources::Resource m_atmosphereTransmittance, m_atmosphereMultiple, m_atmosphereView;
+    Resources::Resource m_atmosphereProbe;
+    Rc<DxvkImageView> m_atmosphereFaces;
     uint32_t m_dusklightBloomFrame = kInvalidFrameIndex;
     uint32_t m_firstRaytracedFrameId = kInvalidFrameIndex;
     uint32_t m_lastMetricsFrameId = kInvalidFrameIndex;

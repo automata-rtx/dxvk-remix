@@ -113,4 +113,13 @@ struct CompositeArgs {
 
   uint isZUp;
   uint enableCoverageAov;
+  uint physicalSky;
+  float moonPhase;
+  float discIntensity;
+  uint skyPadding; // Slang scalar layout must match the C++ alignas(16) vec4.
+  vec4 sunDisc;
+  vec4 moonDisc;
 };
+#ifdef __cplusplus
+static_assert(offsetof(CompositeArgs, sunDisc) == offsetof(CompositeArgs, skyPadding) + sizeof(uint));
+#endif

@@ -35,6 +35,11 @@ using PSGPERRORID = UINT;
 
 #include <remix/remix_c.h>
 
+namespace dxvk {
+  struct DusklightPhysicalSkyV1;
+  struct DusklightSkyClouds;
+}
+
 // Note: the suffixes must match meson.build config
 static constexpr wchar_t* kX64Dll = L"_x64.dll";
 static constexpr wchar_t* kArm64ecDll = L"_a64ec.dll";
@@ -72,6 +77,9 @@ namespace {
   using PFN_remixinternal_SetAovRequests = remixapi_ErrorCode(REMIXAPI_CALL*)(uint32_t, uint32_t);
   using PFN_DusklightBloomV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, DWORD, DWORD, DWORD, DWORD, float);
   using PFN_DusklightTwilightSkyV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, DWORD);
+  using PFN_DusklightPhysicalSkyV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, const dxvk::DusklightPhysicalSkyV1*);
+  using PFN_DusklightPhysicalSkyV2 = HRESULT(REMIXAPI_CALL*)(
+    IDirect3DDevice9*, const dxvk::DusklightPhysicalSkyV1*, const dxvk::DusklightSkyClouds*);
 
   struct ShimExports {
     PFN_D3DPERF_BeginEvent                       D3DPERF_BeginEvent = nullptr;
@@ -104,6 +112,8 @@ namespace {
     PFN_remixinternal_SetAovRequests remixinternal_SetAovRequests = nullptr;
     PFN_DusklightBloomV1 DusklightBloomV1 = nullptr;
     PFN_DusklightTwilightSkyV1 DusklightTwilightSkyV1 = nullptr;
+    PFN_DusklightPhysicalSkyV1 DusklightPhysicalSkyV1 = nullptr;
+    PFN_DusklightPhysicalSkyV2 DusklightPhysicalSkyV2 = nullptr;
     PFN_remixapi_dxvk_CopyRenderingOutput remixinternal_QueueAovCopy = nullptr;
   };
 
@@ -193,6 +203,10 @@ namespace {
       GetProcAddress(g_shimModule, "DusklightBloomV1"));
     g_shimExports.DusklightTwilightSkyV1 = reinterpret_cast<PFN_DusklightTwilightSkyV1>(
       GetProcAddress(g_shimModule, "DusklightTwilightSkyV1"));
+    g_shimExports.DusklightPhysicalSkyV1 = reinterpret_cast<PFN_DusklightPhysicalSkyV1>(
+      GetProcAddress(g_shimModule, "DusklightPhysicalSkyV1"));
+    g_shimExports.DusklightPhysicalSkyV2 = reinterpret_cast<PFN_DusklightPhysicalSkyV2>(
+      GetProcAddress(g_shimModule, "DusklightPhysicalSkyV2"));
     g_shimExports.remixinternal_QueueAovCopy = reinterpret_cast<PFN_remixapi_dxvk_CopyRenderingOutput>(
       GetProcAddress(g_shimModule, "remixinternal_QueueAovCopy"));
 #undef LOAD_SHIM_EXPORT
@@ -314,6 +328,18 @@ extern "C" {
   REMIXAPI HRESULT REMIXAPI_CALL DusklightTwilightSkyV1(IDirect3DDevice9* device, DWORD mode) {
     const auto submit = shim().DusklightTwilightSkyV1;
     return submit ? submit(device, mode) : E_NOTIMPL;
+  }
+
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightPhysicalSkyV1(
+      IDirect3DDevice9* device, const dxvk::DusklightPhysicalSkyV1* sky) {
+    const auto submit = shim().DusklightPhysicalSkyV1;
+    return submit ? submit(device, sky) : E_NOTIMPL;
+  }
+
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightPhysicalSkyV2(
+      IDirect3DDevice9* device, const dxvk::DusklightPhysicalSkyV1* sky, const dxvk::DusklightSkyClouds* clouds) {
+    const auto submit = shim().DusklightPhysicalSkyV2;
+    return submit ? submit(device, sky, clouds) : E_NOTIMPL;
   }
 
   REMIXAPI HRESULT REMIXAPI_CALL DusklightBloomV1(
