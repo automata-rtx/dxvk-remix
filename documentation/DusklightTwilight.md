@@ -12,6 +12,14 @@ Keep this feature on `codex/remix-dusklight`. The [paired contract](https://gith
 
 Verify ordinary daylight, the inn's two distant and three positional lights, an outdoor positional fill and retirement on omission. Compare raw albedo before evaluating light strength. See [initializer ordering](GeneralRemix.md#d3d9-resource-initialization) if a textured surface becomes black on first use.
 
+## SDK distance fog
+
+The private x64 `DusklightDrawInstanceFogV1(info, ranges, rangeCount)` export accepts a main-camera SDK draw and returns a `remixapi_ErrorCode`. Each [76-byte range](../src/dxvk/rtx_render/rtx_dusklight_fog.h) combines a 32-bit exclusive transform end with a resolved 72-byte GX fog record. Ends must increase from zero through the full transform count, or end at one for an ordinary draw. Mode zero stays disabled. Aurora resolves room state or an explicitly requested environmental default before calling. The runtime copies the records before returning.
+
+Submit one batch per mesh variant, including mixed-room grass. The [surface upload](../src/dxvk/rtx_render/rtx_accel_manager.cpp) applies each range to the contiguous point-instancer slots in original transform order. Keep `rtx.gpuResidentScene` off. The private export rejects that alternate backend because it lacks the GX surface table. Public `DrawInstance`, D3D9 fog state, hashes and the hit shader remain independent of this extension.
+
+Check `test_dusklight_fog_transport` for bounds, disabled runs, room changes and deduplication. See the [fog guide](https://github.com/automata-rtx/Dusklight-RTX/blob/main/docs/rendering/Fog.md) for scene checks.
+
 ## Solid emission
 
 Aurora calls `HRESULT WINAPI DusklightSetEmissionV1(D3DMATERIAL9*, float gain)` on a copy of the current material, binds it for the selected shape and restores the original. Zero gain disables the marker. The [receiver](../src/dxvk/rtx_render/rtx_dusklight_emission.h) requires an explicitly marked single texture with blending off. Accept opaque draws and the Shadow Beast markings' cutout (alpha ≥ 128). Keep the original alpha test and coverage. The [opaque shader](../src/dxvk/shaders/rtx/concept/surface_material/opaque_surface_material_interaction.slangh) applies the captured colour operation once before converting to linear radiance.

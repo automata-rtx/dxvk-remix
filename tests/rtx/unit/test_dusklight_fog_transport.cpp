@@ -39,4 +39,36 @@ int main() {
   require(words.empty(), "Stale table on frame change");
   table.set(1, b);
   require(words.size() == 20 && words[0] == 0 && words[1] == 8, "Stale indices after reorder");
+
+  DusklightFogRanges ranges {{2, a}, {4, {}}, {7, b}, {8, a}};
+  require(validDusklightFogRanges(ranges.data(), 4, 8), "Mixed room ranges rejected");
+  require(!validDusklightFogRanges(nullptr, 1, 1), "Null ranges accepted");
+  require(!validDusklightFogRanges(ranges.data(), 0, 8), "Empty ranges accepted");
+  require(!validDusklightFogRanges(ranges.data(), 4, 7), "Range past final transform accepted");
+  require(!validDusklightFogRanges(ranges.data(), 4, 9), "Uncovered final transform accepted");
+  auto bad = ranges;
+  bad[1].endExclusive = 2;
+  require(!validDusklightFogRanges(bad.data(), 4, 8), "Duplicate endpoint accepted");
+  bad[1].endExclusive = 1;
+  require(!validDusklightFogRanges(bad.data(), 4, 8), "Reversed range accepted");
+  bad[1] = {4, invalid};
+  require(!validDusklightFogRanges(bad.data(), 4, 8), "Unsupported SDK fog mode accepted");
+  const DusklightSdkFogRangeV1 single {1, {}};
+  require(validDusklightFogRanges(&single, 1, 1), "Ordinary disabled instance rejected");
+
+  // Adjacent instanced surfaces, with a non-instanced draw on either side.
+  table.reset(10);
+  table.setRanges(3, 8, ranges);
+  table.setRanges(1, 7, ranges);
+  require(words.empty(), "Mismatched transform layout touched unrelated surfaces");
+  table.set(0, a);
+  table.set(9, b);
+  table.setRanges(1, 8, ranges);
+  require(words.size() == 10 + 2 * 18, "Instance ranges duplicated existing records");
+  require(words[1] == words[0] && words[2] == words[0] && words[8] == words[0], "Room A mapping");
+  require(!words[3] && !words[4], "Disabled clumps inherited adjacent fog");
+  require(words[5] == words[9] && words[6] == words[9] && words[7] == words[9], "Room B mapping");
+  table.reset(8);
+  table.setRanges(0, 8, {{8, {}}});
+  require(words.empty(), "All disabled SDK draw requested stale table");
 }

@@ -2070,8 +2070,15 @@ namespace dxvk {
 
       // Collect after BLAS reordering, even on the unchanged-scene path. A
       // retained anti-culled surface may have no corresponding draw this frame.
-      if (collectFog && currentInstance.dusklightFogFrame == frameId && currentInstance.dusklightFog.type)
-        m_dusklightFogTable.set(i, currentInstance.dusklightFog);
+      if (collectFog && currentInstance.dusklightFogFrame == frameId) {
+        if (currentInstance.dusklightFogRanges) {
+          if (currentSurface.instancesToObject && i == currentSurface.surfaceIndexOfFirstInstance) {
+            m_dusklightFogTable.setRanges(i, currentSurface.instancesToObject->size(), *currentInstance.dusklightFogRanges);
+          }
+        } else if (currentInstance.dusklightFog.type) {
+          m_dusklightFogTable.set(i, currentInstance.dusklightFog);
+        }
+      }
 
       // For PointInstancer entries beyond the first, do nothing.  The GPU culling shader will 
       // patch per-instance transforms and set per-instance customInstanceIndex later.

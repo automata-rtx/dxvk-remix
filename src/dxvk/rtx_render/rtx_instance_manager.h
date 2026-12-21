@@ -67,6 +67,7 @@ class RtInstance {
 public:
   RtSurface surface;
   DusklightFogV1Data dusklightFog {};
+  DusklightFogRangesPtr dusklightFogRanges;
   uint32_t dusklightFogFrame = kInvalidFrameIndex;
 
   RtInstance() = delete;

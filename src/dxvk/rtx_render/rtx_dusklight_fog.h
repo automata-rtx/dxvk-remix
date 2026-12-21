@@ -1,10 +1,12 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace dxvk {
@@ -33,6 +35,32 @@ namespace dxvk {
     }
   };
   static_assert(sizeof(DusklightFogV1Data) == 72 && offsetof(DusklightFogV1Data, k) == 32);
+
+  // Private SDK wire format. Runs start at zero and cover the original transform
+  // array exactly. A disabled run stays clear, even between two live rooms.
+  struct DusklightSdkFogRangeV1 {
+    uint32_t endExclusive;
+    DusklightFogV1Data fog;
+  };
+  static_assert(sizeof(DusklightSdkFogRangeV1) == 76 && offsetof(DusklightSdkFogRangeV1, fog) == 4);
+
+  using DusklightFogRanges = std::vector<DusklightSdkFogRangeV1>;
+  using DusklightFogRangesPtr = std::shared_ptr<const DusklightFogRanges>;
+
+  inline bool validDusklightFogRanges(const DusklightSdkFogRangeV1* ranges, uint32_t count, uint32_t transforms) {
+    if (!ranges || !count || count > transforms) {
+      return false;
+    }
+    uint32_t start = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto& range = ranges[i];
+      if (range.endExclusive <= start || range.endExclusive > transforms || !range.fog.valid()) {
+        return false;
+      }
+      start = range.endExclusive;
+    }
+    return start == transforms;
+  }
 
   // The frame's surface order includes BLAS splits and point-instancer copies. Zero
   // means no fog. Every other entry is a byte offset into this same buffer.
@@ -66,6 +94,24 @@ namespace dxvk {
         std::memcpy(m_words.data() + pos, &fog, sizeof(fog));
       }
       m_words[index] = it->second;
+    }
+
+    // Point instancers reserve contiguous surface slots before GPU visibility
+    // testing. Intern once per validated run, regardless of its clump count.
+    void setRanges(uint32_t base, size_t transforms, const DusklightFogRanges& ranges) {
+      if (ranges.empty() || ranges.back().endExclusive != transforms ||
+          base >= m_surfaceCount || transforms > m_surfaceCount - base) {
+        return;
+      }
+      uint32_t start = base;
+      for (const auto& range : ranges) {
+        const uint32_t end = base + range.endExclusive;
+        if (range.fog.type) {
+          set(start, range.fog);
+          std::fill(m_words.begin() + start + 1, m_words.begin() + end, m_words[start]);
+        }
+        start = end;
+      }
     }
 
     const std::vector<uint32_t>& words() const { return m_words; }

@@ -855,6 +855,7 @@ struct DrawCallState {
 
   // Draw-local presentation state. Deliberately excluded from material and geometry hashes.
   DusklightFogV1Data dusklightFog {};
+  DusklightFogRangesPtr dusklightFogRanges;
 
   const CategoryFlags getCategoryFlags() const {
     return categories;

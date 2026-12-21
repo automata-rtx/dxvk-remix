@@ -167,7 +167,7 @@ namespace dxvk {
   namespace {
     template<int RtInstanceSize> struct CheckRtInstanceSize {
       // The second line of the build error should contain the new size of RtInstance in the template argument, i.e. `dxvk::CheckRtInstanceSize<newSize>`
-      static_assert(RtInstanceSize == 920,"RtInstance size has changed. Fix the copy constructor above this message, then update the expected size.");
+      static_assert(RtInstanceSize == 936,"RtInstance size has changed. Fix the copy constructor above this message, then update the expected size.");
     };
     CheckRtInstanceSize<sizeof(RtInstance)> _rtInstanceSizeTest;
   }
@@ -209,6 +209,7 @@ namespace dxvk {
   void RtInstance::copyInstanceDataFrom(const RtInstance& src) {
     surface = src.surface;
     dusklightFog = src.dusklightFog;
+    dusklightFogRanges = src.dusklightFogRanges;
     dusklightFogFrame = src.dusklightFogFrame;
 
     m_seenCameraTypes = src.m_seenCameraTypes;
@@ -1598,6 +1599,7 @@ namespace dxvk {
     // A camera's first draw owns the instance just as it does for transforms.
     if (isNewCameraTypeThisFrame && drawCall.cameraType == CameraType::Main) {
       instance.dusklightFog = drawCall.dusklightFog;
+      instance.dusklightFogRanges = drawCall.dusklightFogRanges;
       // Mark only the internal copy. The V1 wire format accepts untagged GX modes only.
       if (instance.dusklightFog.type && drawCall.getMaterialData().isDusklightWater()) {
         instance.dusklightFog.type |= 0x80000000u;

@@ -1539,8 +1539,8 @@ namespace {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
-  remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawInstance(
-    const remixapi_InstanceInfo* info) {
+  remixapi_ErrorCode drawInstance(
+    const remixapi_InstanceInfo* info, const dxvk::DusklightSdkFogRangeV1* ranges, uint32_t rangeCount) {
     dxvk::D3D9DeviceEx* remixDevice = tryAsDxvk();
     if (!remixDevice) {
       return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
@@ -1573,9 +1573,22 @@ namespace {
 
     // Hoist conversion outside of mutex
     auto drawState = convert::toRtDrawState(*info);
+    if (ranges) {
+      // Own the data before EmitCs. No active fog state is read or changed.
+      if (drawState->gpuInstancingTransforms.empty()) {
+        drawState->drawCall.dusklightFog = ranges[0].fog;
+      } else {
+        drawState->drawCall.dusklightFogRanges =
+          std::make_shared<const dxvk::DusklightFogRanges>(ranges, ranges + rangeCount);
+      }
+    }
 
     // On the GPU-resident scene, a drawn instance is a frame-local instance.
     if (dxvk::GpuResidentScene* scene = tryGpuResidentScene(remixDevice)) {
+      if (ranges) {
+        // The alternate scene backend has no GX surface table.
+        return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+      }
       std::optional<remixapi_InstanceInfoBlendEXT> blend = copyInstanceBlend(*info);
       std::lock_guard lock { s_mutex };
       remixDevice->EmitCs<false>([pScene = scene, cState = std::move(drawState), blend](dxvk::DxvkContext*) mutable {
@@ -1590,6 +1603,10 @@ namespace {
       ctx->commitExternalGeometryToRT(std::move(cRtDrawState));
     });
     return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawInstance(const remixapi_InstanceInfo* info) {
+    return drawInstance(info, nullptr, 0);
   }
 
   remixapi_ErrorCode REMIXAPI_CALL remixapi_UpdateMaterial(
@@ -2596,6 +2613,27 @@ namespace dxvk::dusklight {
 
 extern "C"
 {
+  // Aurora resolves packet or explicitly requested environment fog before
+  // submission. The public SDK entry point remains independent of GX state.
+  REMIXAPI remixapi_ErrorCode REMIXAPI_CALL DusklightDrawInstanceFogV1(
+      const remixapi_InstanceInfo* info, const dxvk::DusklightSdkFogRangeV1* ranges, uint32_t rangeCount) {
+    if (!info || !info->mesh || info->sType != REMIXAPI_STRUCT_TYPE_INSTANCE_INFO ||
+        convert::categoryToCameraType(info->categoryFlags) != dxvk::CameraType::Main) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    uint32_t transformCount = 1;
+    if (auto instancing = pnext::find<remixapi_InstanceInfoGpuInstancingEXT>(info)) {
+      if (!instancing->instanceTransforms_values || !instancing->instanceTransforms_count) {
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      }
+      transformCount = instancing->instanceTransforms_count;
+    }
+    if (!dxvk::validDusklightFogRanges(ranges, rangeCount, transformCount)) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    return drawInstance(info, ranges, rangeCount);
+  }
+
   // V1 accepts exactly 26 row-major 3x4 transforms in rd.bmd joint order.
   // Copy the values into the same command stream as the bracketed draws.
   // The host can release its memory immediately after this call.
