@@ -50,10 +50,15 @@ The default exposure mode remains Median. Center weighting changes the number of
 | `rtx.autoExposure.exposureAverageMode` | 0 Mean, 1 Median, 2 Trimmed | 1 |
 | `rtx.tonemap.tonemapOperator` | 0 Dynamic curve, 1 Dynamic curve then ACES, 2 Dynamic curve then AgX, 3 GT7 on the exposed scene | 0 |
 | `rtx.localtonemap.tonemapOperator` | 0 No final operator, 1 ACES, 2 AgX, 3 GT7 | 1 |
+| `rtx.tonemap.agxLook` | 0 None, 1 Golden, 2 Punchy, 3 GT7 Match (Dusklight branch) | 0 |
 
 Trimmed mode covers −12 to +14 EV100. By default it averages the middle 70% of weighted log luminance from the 25th through the 95th percentile, including partial bins. Open **Exposure Readout** to see the metered range, target, adaptation and multiplier. The panel skips samples while a readback is pending. Set `rtx.autoExposure.adaptationStrength` to 0 for 1× exposure in this mode. Mean and Median retain the configurable EV range and speed.
 
 Local exposure fusion and guided upsampling use the same luminance function. Local mode 0 still measures with ACES. Operator look and saturation settings affect the final image. The neural fast and inverse passes retain their original transforms. See [the generated options](../RtxOptions.md) for controls and legacy `finalizeWithACES` migration.
+
+**GT7 Match** is an optional [AgX look](../src/dxvk/rtx_render/rtx_agx.cpp) fitted for local GT7 at 250 nits. Keep the same shared exposure when switching operators. The preset widens and shifts the log window used for exposure fusion and final combine. The final AgX slope, power and saturation restore midtones and colour. The existing shader accepts all these parameters. Other looks retain their original encoding. The match is approximate, especially near clipping, and does not target the global dynamic curve.
+
+For a regression check use local shadows 1.35, highlights 1.8, GT7 saturation boost 1.13, AgX contrast 1 and saturation 1.06. Compare neutral and coloured ramps, shaded foliage, warm sunsets and bright skies. Check shadow detail independently of mean brightness. AgX applies saturation around the luma **before** the look's power transform, so raising saturation in Punchy can darken grays.
 
 ## Projected D3D9 textures
 

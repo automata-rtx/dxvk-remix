@@ -515,6 +515,12 @@ namespace dxvk {
     m_dusklightBloomFrame = m_device->getCurrentFrameId();
   }
 
+  void RtxContext::setDusklightWeather(float rain, float cloudShadowStrength) {
+    m_dusklightRain = rain;
+    m_dusklightCloudShadowStrength = cloudShadowStrength;
+    m_dusklightWeatherFrame = m_device->getCurrentFrameId();
+  }
+
   // Hooked into D3D9 presentImage (same place HUD rendering is)
   void RtxContext::injectRTX(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage) {
     ScopedCpuProfileZone();
@@ -1555,6 +1561,21 @@ namespace dxvk {
     constants.enableObjectPicking = bool { rtOutput.m_primaryObjectPicking.isValid() };
     constants.enableFirstHitSurfaceIndex = rtOutput.m_primaryFirstHitSurfaceIndex.isValid();
     constants.enableDusklightFog = rtOutput.m_dusklightFog.isValid();
+
+    // Preserve the RaytraceArgs layout. Two half pairs hold the direction
+    // toward the sun and shadow strength. The third word carries rain as
+    // float bits, even with Original sky. Clear stale weather every frame.
+    const bool hasWeather = m_dusklightWeatherFrame == frameIdx;
+    if (hasWeather)
+      std::memcpy(&constants.dusklightReserved2, &m_dusklightRain, sizeof(float));
+    const float shadowStrength = hasWeather ? m_dusklightCloudShadowStrength : 0.70f;
+    static const bool cloudShadows = env::getEnvVar("DXVK_DUSKLIGHT_CLOUD_SHADOWS") != "0";
+    if (const auto* sky = physicalSky(); cloudShadows && shadowStrength > 0.f && sky && sky->controls[3] == 0.f &&
+        sky->controls[2] > 0.f && sky->sun[1] > 0.f &&
+        (!m_physicalClouds || m_physicalClouds->count || sky->weather[0] > 0.f)) {
+      constants.dusklightReserved0 = glm::packHalf2x16(glm::vec2(sky->sun[0], sky->sun[1]));
+      constants.dusklightReserved1 = glm::packHalf2x16(glm::vec2(sky->sun[2], shadowStrength));
+    }
 
     constants.rawAovMask = (rtOutput.m_primaryWorldPositionRaw.isValid() ? kRawAovWorldPosition : 0u)
                         | (rtOutput.m_primaryTexcoordsRaw.isValid() ? kRawAovTexcoords : 0u)

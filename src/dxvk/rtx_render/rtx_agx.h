@@ -30,6 +30,7 @@ namespace dxvk {
     None = 0,
     Golden = 1,
     Punchy = 2,
+    GT7Match = 3,
   };
 
   class AgxSettings {
@@ -41,7 +42,7 @@ namespace dxvk {
     static void showImguiSettings();
 
     RTX_OPTION("rtx.tonemap", AgxLook, agxLook, AgxLook::None,
-               "Applies a look before the final AgX color transform. 0: None, 1: Golden (warm and muted), 2: Punchy (high contrast and saturation).");
+               "AgX look. 0: None, 1: Golden (warm and muted), 2: Punchy (high contrast and saturation), 3: GT7 Match (calibrated for local tone mapping).");
 
     RTX_OPTION_ARGS("rtx.tonemap", float, agxSaturation, 1.0f,
                     "Saturation multiplier applied on top of the selected AgX look. 1.0 leaves the look's own saturation alone, 0.0 is monochrome.",
@@ -49,7 +50,7 @@ namespace dxvk {
                     args.maxValue = 2.0f);
 
     RTX_OPTION_ARGS("rtx.tonemap", float, agxContrast, 1.0f,
-                    "Controls contrast around middle gray. Increase for deeper shadows and brighter highlights. 1.0 uses the reference 16.5-stop range.",
+                    "Controls contrast around the look's gray point. Increase for deeper shadows and brighter highlights. 1.0 preserves the look's range.",
                     args.minValue = 0.25f,
                     args.maxValue = 4.0f);
   };

@@ -2689,6 +2689,20 @@ extern "C"
     return valid ? S_OK : E_INVALIDARG;
   }
 
+  // Frame-local weather is independent of the chosen sky renderer.
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightWeatherV1(IDirect3DDevice9* device, float rain, float cloudShadowStrength) {
+    if (!device || !(rain >= 0.f && rain <= 1.f && cloudShadowStrength >= 0.f && cloudShadowStrength <= 1.f))
+      return E_INVALIDARG;
+    std::lock_guard lock { s_mutex };
+    auto* remixDevice = tryAsDxvk();
+    if (device != remixDevice)
+      return D3DERR_INVALIDCALL;
+    remixDevice->EmitCs([rain, cloudShadowStrength](dxvk::DxvkContext* ctx) {
+      static_cast<dxvk::RtxContext*>(ctx)->setDusklightWeather(rain, cloudShadowStrength);
+    });
+    return S_OK;
+  }
+
   // Accept only snapshots for the registered D3D9 device. S_FALSE tells the
   // game to draw its original sky when path tracing is currently disabled.
   static HRESULT submitPhysicalSky(IDirect3DDevice9* device, const dxvk::DusklightPhysicalSkyV1* sky,

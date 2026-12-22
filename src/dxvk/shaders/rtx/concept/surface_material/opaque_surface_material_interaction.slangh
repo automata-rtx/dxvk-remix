@@ -24,6 +24,46 @@
 #include "opaque_surface_material_blending.slangh"
 #include "rtx/external/simplex_noise.slangh"
 
+#if defined(RAY_TRACING_PRIMARY_RAY)
+#include "rtx/pass/instance_definitions.h"
+#include "rtx/utility/procedural_noise.h"
+
+// Apply only at G-buffer hits, including decals and replacements. No wetness
+// history or extra queries on indirect bounces. The game's world is Y up.
+float dusklightRainRoughness(float dry, float rain, float3 position, float up)
+{
+  // Sample the same patch for a road and the ground underneath it. Rotate
+  // the finer layer to keep the two noise grids from lining up.
+  float2 p = position.xz;
+  float2 q = float2(0.8f * p.x + 0.6f * p.y, -0.6f * p.x + 0.8f * p.y);
+  float broad = ValueNoiseSampler.SampleLevel(float3(p / 140.f, 9.5f) / VALUE_NOISE_RESOLUTION, 0).x;
+  float fine = ValueNoiseSampler.SampleLevel(float3(q / 38.f, 35.5f) / VALUE_NOISE_RESOLUTION, 0).y;
+  float patch = smoothstep(0.30f, 0.66f, lerp(broad, fine, 0.28f));
+  float wetness = rain * patch * smoothstep(0.25f, 0.85f, up);
+  if (wetness <= 0.f)
+    return dry;
+
+  // A solid overhang blocks vertical rain from either side. Use the ordered
+  // TLAS only. Cutouts, glass and geometry culled from the scene don't shelter
+  // surfaces. Start just above overlapping ground layers (units are cm).
+  RayDesc ray;
+  ray.Origin = position;
+  ray.Direction = float3(0.f, 1.f, 0.f);
+  ray.TMin = 2.f;
+  ray.TMax = 65536.f;
+  RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES |
+           RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> shelter;
+  shelter.TraceRayInline(topLevelAS, 0, OBJECT_MASK_OPAQUE, ray);
+  while (shelter.Proceed()) {}
+  if (shelter.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    return dry;
+
+  // Scale the part above the polished cutoff. The slope stays positive
+  // even at full rain so PBR map detail never flattens or reverses.
+  return dry - (dry - 0.12f) * (0.73f * wetness);
+}
+#endif
+
 // Opaque Surface Material Interaction Constants
 
 // Note: Threshold value to use for considering the albedo zero or non-zero for some calculations.
@@ -1087,6 +1127,17 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreateImpl<let 
   // Apply material modifiers
   const float roughnessScale = cb.opaqueMaterialArgs.roughnessScale * (isHairCardMaterial ? cb.hairCardRoughnessScale : 1.0f);
   roughness = saturate(roughness * roughnessScale + cb.opaqueMaterialArgs.roughnessBias);
+
+#if defined(RAY_TRACING_PRIMARY_RAY)
+  const float rain = asfloat(cb.dusklightReserved2);
+  if (rain > 0.f && roughness > 0.12f && surfaceInteraction.geometryNormal.y > 0.25f &&
+      (surface.isFullyOpaque || surface.isDecal) && opacity > 0.f &&
+      !surface.isParticle && !surface.isMatte && !surface.isEye && !surface.isViewModel &&
+      !surface.isAnimatedWater && !surface.isEmissive && !isHairCardMaterial &&
+      opaqueSurfaceMaterial.emissiveIntensity == 0.f) {
+    roughness = dusklightRainRoughness(roughness, rain, surfaceInteraction.position, surfaceInteraction.geometryNormal.y);
+  }
+#endif
 
   // Load Metallic
 

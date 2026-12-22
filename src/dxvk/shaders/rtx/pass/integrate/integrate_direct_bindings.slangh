@@ -23,13 +23,15 @@
 
 #include "rtx/pass/integrate/integrate_direct_binding_indices.h"
 
+// The light helpers included by RTXDI can read probe transmittance here.
+#define DUSKLIGHT_CLOUD_SHADOWS 1
+[[vk::binding(INTEGRATE_DIRECT_BINDING_SKYPROBE)]]
+SamplerCube<float4> SkyProbe;
+
 #define RAB_HAS_COMPACTED_RESERVOIR_MAPPING 1
 #include "rtx/algorithm/rtxdi/rtxdi.slangh"
 
 // Shared Inputs
-[[vk::binding(INTEGRATE_DIRECT_BINDING_SKYPROBE)]]
-SamplerCube<float3> SkyProbe;
-
 [[vk::binding(INTEGRATE_DIRECT_BINDING_SHARED_INTEGRATION_SURFACE_PDF_INPUT)]]
 Texture2D<float> SharedIntegrationSurfacePdf;
 

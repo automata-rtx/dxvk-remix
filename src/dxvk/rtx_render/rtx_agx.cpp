@@ -28,6 +28,9 @@ namespace dxvk {
 
   AgxArgs AgxSettings::buildArgs() {
     AgxArgs args = {};
+    constexpr float kMiddleGrayLog2 = -2.473931f;
+    float pivot = kMiddleGrayLog2;
+    float contrast = std::max(agxContrast(), 0.01f);
 
     switch (agxLook()) {
     case AgxLook::Golden:
@@ -40,6 +43,16 @@ namespace dxvk {
       args.lookPower = 1.35f;
       args.lookSaturation = 1.4f;
       break;
+    case AgxLook::GT7Match:
+      // Fit to local GT7 at 250 nits. Shift the AgX log window up three
+      // stops and restore midtones in the look. The wider window keeps
+      // shadow detail that Punchy loses when increasing saturation.
+      pivot += 3.0f;
+      contrast *= 0.885f;
+      args.lookSlope = Vector3(1.526f, 1.526f, 1.526f);
+      args.lookPower = 0.855f;
+      args.lookSaturation = 1.30f;
+      break;
     case AgxLook::None:
     default:
       args.lookSlope = Vector3(1.0f, 1.0f, 1.0f);
@@ -50,18 +63,16 @@ namespace dxvk {
 
     args.lookSaturation *= std::max(agxSaturation(), 0.0f);
 
-    // Scale the log2 encoding range around 18% gray.
-    constexpr float kMiddleGrayLog2 = -2.473931f;
-    const float contrast = std::max(agxContrast(), 0.01f);
-    args.minEv = kMiddleGrayLog2 - 10.0f / contrast;
-    args.maxEv = kMiddleGrayLog2 + 6.5f / contrast;
+    // Local exposure fusion and final combine share the encoding range.
+    args.minEv = pivot - 10.0f / contrast;
+    args.maxEv = pivot + 6.5f / contrast;
 
     return args;
   }
 
   void AgxSettings::showImguiSettings() {
     ImGui::Indent();
-    RemixGui::Combo("AgX Look", &agxLookObject(), "None\0Golden\0Punchy\0");
+    RemixGui::Combo("AgX Look", &agxLookObject(), "None\0Golden\0Punchy\0GT7 Match\0");
     RemixGui::DragFloat("AgX Saturation", &agxSaturationObject(), 0.01f, 0.f, 2.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     RemixGui::DragFloat("AgX Contrast", &agxContrastObject(), 0.01f, 0.25f, 4.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 

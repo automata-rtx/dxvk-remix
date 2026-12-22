@@ -101,6 +101,7 @@ namespace dxvk {
     void setDusklightBloom(const DusklightBloomState& state);
     void setDusklightPhysicalSky(const DusklightPhysicalSkyV1& sky, std::shared_ptr<const DusklightSkyClouds> clouds = nullptr);
     const DusklightPhysicalSkyV1* physicalSky() const;
+    void setDusklightWeather(float rain, float cloudShadowStrength);
     void endFrame(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage = nullptr, bool callInjectRtx = true);
 
     void onPresent(Rc<DxvkImage> targetImage = nullptr);
@@ -258,6 +259,9 @@ namespace dxvk {
     Resources::Resource m_atmosphereCloudMap;
     Rc<DxvkBuffer> m_atmosphereCloudBuffer;
     uint32_t m_physicalSkyFrame = kInvalidFrameIndex;
+    uint32_t m_dusklightWeatherFrame = kInvalidFrameIndex;
+    float m_dusklightRain = 0.f;
+    float m_dusklightCloudShadowStrength = 0.70f;
     Resources::Resource m_atmosphereTransmittance, m_atmosphereMultiple, m_atmosphereView;
     Resources::Resource m_atmosphereProbe;
     Rc<DxvkImageView> m_atmosphereFaces;

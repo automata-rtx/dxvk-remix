@@ -2224,7 +2224,7 @@ void updateSharcOnGBufferMiss(
   {
     // Calculate sky radiance here since non-PSRed primary rays have volume attenuated sky value applied on composition
     // and that's incompatible with SHaRC update that completes prior to that
-    skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(direction, 0);
+    skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(direction, 0).rgb;
   }
 
   SharcState sharcState;
@@ -3380,7 +3380,7 @@ void geometryPSRResolverVertex(
   else if (!GBUFFER_FEATURE_LEAN)
   {
     // Output radiance from sky probe
-    emissiveRadiance += cb.skyBrightness * SkyProbe.SampleLevel(ray.direction, 0) * radianceAttenuation;
+    emissiveRadiance += cb.skyBrightness * SkyProbe.SampleLevel(ray.direction, 0).rgb * radianceAttenuation;
   }
 
   // Note: Emissive radiance handled first so objects with opacity do not attenuate themselves.

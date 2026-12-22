@@ -383,7 +383,7 @@ void integratePathVertex(
     // Note: True misses going out into infinity will have no hit in the ray interaction and the continue resolving flag set to false. This is in contrast to misses
     // which may require further resolving which may be needed in cases of skipping specific pieces of geometry while still wishing to continue traversal.
 
-    float3 skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(pathState.direction, 0);
+    float3 skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(pathState.direction, 0).rgb;
     
     emissiveRadiance += skyRadiance * radianceAttenuation;
     

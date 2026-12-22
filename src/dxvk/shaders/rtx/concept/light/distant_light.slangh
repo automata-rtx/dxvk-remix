@@ -83,6 +83,23 @@ LightSample distantLightSampleArea(DistantLight distantLight, vec2 sampleCoordin
     attenuation = rcp(1.f + dot(delta, delta) * distantLight.inverseRadiusSquared);
   } else {
     distantDirectionSample = quaternionTransformVector(distantLight.orientation, rawDistantDirectionSample);
+#ifdef DUSKLIGHT_CLOUD_SHADOWS
+    // Only the live physical sky supplies this direction. Match the light
+    // axis, independent of the stochastic cone sample and visible sun disc.
+    const uint xy = cb.dusklightReserved0, zs = cb.dusklightReserved1;
+    const float strength = f16tof32(zs >> 16);
+    const vec3 sun = safeNormalize(vec3(f16tof32(xy & 0xffffu), f16tof32(xy >> 16),
+                                      f16tof32(zs & 0xffffu)), vec3(0.f));
+    if (surfaceSample && strength > 0.f && dot(-travel, sun) > 0.9999f) {
+      // Project the receiver along the sun onto a horizontal plane 150 m
+      // above the stage origin, then look up that point in the animated sky.
+      // Scaling by sun.y avoids a horizon divide. Use world positions so
+      // moving the camera alone doesn't drag shadows across static geometry.
+      const vec3 cloudRay = sun + (position * sun.y - sun * position.y) / 15000.f;
+      const float transmission = saturate(SkyProbe.SampleLevel(cloudRay, 0).a);
+      attenuation *= lerp(1.f, transmission, strength * smoothstep(0.03f, 0.18f, sun.y));
+    }
+#endif
   }
 
   // Calculate sample position on the distant light

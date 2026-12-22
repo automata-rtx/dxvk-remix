@@ -77,6 +77,7 @@ namespace {
   using PFN_remixinternal_SetAovRequests = remixapi_ErrorCode(REMIXAPI_CALL*)(uint32_t, uint32_t);
   using PFN_DusklightBloomV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, DWORD, DWORD, DWORD, DWORD, float);
   using PFN_DusklightTwilightSkyV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, DWORD);
+  using PFN_DusklightWeatherV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, float, float);
   using PFN_DusklightPhysicalSkyV1 = HRESULT(REMIXAPI_CALL*)(IDirect3DDevice9*, const dxvk::DusklightPhysicalSkyV1*);
   using PFN_DusklightPhysicalSkyV2 = HRESULT(REMIXAPI_CALL*)(
     IDirect3DDevice9*, const dxvk::DusklightPhysicalSkyV1*, const dxvk::DusklightSkyClouds*);
@@ -112,6 +113,7 @@ namespace {
     PFN_remixinternal_SetAovRequests remixinternal_SetAovRequests = nullptr;
     PFN_DusklightBloomV1 DusklightBloomV1 = nullptr;
     PFN_DusklightTwilightSkyV1 DusklightTwilightSkyV1 = nullptr;
+    PFN_DusklightWeatherV1 DusklightWeatherV1 = nullptr;
     PFN_DusklightPhysicalSkyV1 DusklightPhysicalSkyV1 = nullptr;
     PFN_DusklightPhysicalSkyV2 DusklightPhysicalSkyV2 = nullptr;
     PFN_remixapi_dxvk_CopyRenderingOutput remixinternal_QueueAovCopy = nullptr;
@@ -203,6 +205,8 @@ namespace {
       GetProcAddress(g_shimModule, "DusklightBloomV1"));
     g_shimExports.DusklightTwilightSkyV1 = reinterpret_cast<PFN_DusklightTwilightSkyV1>(
       GetProcAddress(g_shimModule, "DusklightTwilightSkyV1"));
+    g_shimExports.DusklightWeatherV1 = reinterpret_cast<PFN_DusklightWeatherV1>(
+      GetProcAddress(g_shimModule, "DusklightWeatherV1"));
     g_shimExports.DusklightPhysicalSkyV1 = reinterpret_cast<PFN_DusklightPhysicalSkyV1>(
       GetProcAddress(g_shimModule, "DusklightPhysicalSkyV1"));
     g_shimExports.DusklightPhysicalSkyV2 = reinterpret_cast<PFN_DusklightPhysicalSkyV2>(
@@ -328,6 +332,11 @@ extern "C" {
   REMIXAPI HRESULT REMIXAPI_CALL DusklightTwilightSkyV1(IDirect3DDevice9* device, DWORD mode) {
     const auto submit = shim().DusklightTwilightSkyV1;
     return submit ? submit(device, mode) : E_NOTIMPL;
+  }
+
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightWeatherV1(IDirect3DDevice9* device, float rain, float cloudShadowStrength) {
+    const auto submit = shim().DusklightWeatherV1;
+    return submit ? submit(device, rain, cloudShadowStrength) : E_NOTIMPL;
   }
 
   REMIXAPI HRESULT REMIXAPI_CALL DusklightPhysicalSkyV1(
