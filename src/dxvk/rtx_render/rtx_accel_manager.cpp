@@ -31,6 +31,7 @@
 #include "rtx_scene_manager.h"
 #include "rtx_accel_manager.h"
 #include "rtx_point_instancer_system.h"
+#include "../shaders/rtx/pass/bloom/dusklight_eye.h"
 
 #include "../d3d9/d3d9_state.h"
 #include "../../util/util_global_time.h"
@@ -2027,7 +2028,12 @@ namespace dxvk {
     return m_dusklightFogFrame == m_device->getCurrentFrameId() ? m_dusklightFogBuffer : empty;
   }
 
+  uint32_t AccelManager::getEyeCount() const {
+    return m_eyeFrame == m_device->getCurrentFrameId() ? m_eyeCount : 0u;
+  }
+
   void AccelManager::uploadSurfaceData(Rc<DxvkContext> ctx) {
+    m_eyeCount = 0;
     ScopedCpuProfileZone();
     m_dusklightFogFrame = kInvalidFrameIndex;
     if (m_reorderedSurfaces.empty()) {
@@ -2061,12 +2067,24 @@ namespace dxvk {
     surfacesGPUData.resize(surfacesGPUSize);
     const uint64_t timeUs = GlobalTime::get().absoluteTimeUs();
     const uint32_t frameId = m_device->getCurrentFrameId();
+    const auto& irises = RtxOptions::irisMaterials();
+    const bool collectEyes = RtxOptions::eyeCatchlight() > 0.f && !irises.empty();
+    std::array<std::pair<uint64_t, uint32_t>, DUSK_EYE_LIMIT> eyes;
     const bool collectFog = RtxOptions::enableGxFog();
     m_dusklightFogTable.reset(uint32_t(m_reorderedSurfaces.size()));
 
     for (uint32_t i = 0; i < m_reorderedSurfaces.size(); ++i) {
       const auto& currentInstance = *m_reorderedSurfaces[i];
       RtSurface& currentSurface = m_reorderedSurfaces[i]->surface;
+
+      // Retain source identity across material and animated mesh replacement.
+      if (collectEyes && m_eyeCount < eyes.size() && currentInstance.getFrameLastUpdated() == frameId &&
+          !currentInstance.isHidden() && !currentSurface.instancesToObject) {
+        const auto* owner = m_reorderedSurfaces[i]->getPrimInstanceOwner().getReplacementInstance();
+        const auto hash = owner && owner->originalMeshHash != kEmptyHash ? owner->materialHash : currentInstance.getMaterialDataHash();
+        if (lookupHash(irises, hash))
+          eyes[m_eyeCount++] = { currentInstance.getId(), i };
+      }
 
       // Collect after BLAS reordering, even on the unchanged-scene path. A
       // retained anti-culled surface may have no corresponding draw this frame.
@@ -2099,6 +2117,37 @@ namespace dxvk {
       if (prevIdx != SURFACE_INDEX_INVALID) {
         maxPreviousSurfaceIndex = std::max(maxPreviousSurfaceIndex, prevIdx);
       }
+    }
+
+    if (m_eyeCount) {
+      static_assert(DUSK_EYE_LIMIT == std::tuple_size_v<decltype(m_eyeIds)>);
+      // Keep the lookup size stable and reset only counters on continuing eyes.
+      std::sort(eyes.begin(), eyes.begin() + m_eyeCount);
+      const auto base = align(uint32_t(m_reorderedSurfaces.size() * 4), 65536u);
+      const size_t bytes = base + m_eyeCount * DUSK_EYE_STRIDE;
+      const bool allocate = !m_eyeBuffer.ptr() || m_eyeBuffer->info().size < bytes;
+      if (allocate) {
+        DxvkBufferCreateInfo eyeInfo;
+        eyeInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        eyeInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+        eyeInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        eyeInfo.size = bytes;
+        m_eyeBuffer = m_device->createBuffer(eyeInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+          DxvkMemoryStats::Category::RTXAccelerationStructure, "Dusklight visible eyes");
+      }
+      std::vector<uint32_t> offsets(m_reorderedSurfaces.size(), 0);
+      const uint32_t reset[4] = {};
+      for (uint32_t j = 0; j < m_eyeCount; ++j) {
+        const uint32_t address = base + j * DUSK_EYE_STRIDE;
+        offsets[eyes[j].second] = address;
+        const bool keep = !allocate && m_eyeBase == base && m_eyeFrame + 1 == frameId && m_eyeIds[j] == eyes[j].first;
+        ctx->writeToBuffer(m_eyeBuffer, address, keep ? 4 : 16, reset);
+        m_eyeIds[j] = eyes[j].first;
+      }
+      std::fill(m_eyeIds.begin() + m_eyeCount, m_eyeIds.end(), ~0ull);
+      ctx->writeToBuffer(m_eyeBuffer, 0, offsets.size() * 4, offsets.data());
+      m_eyeBase = base;
+      m_eyeFrame = frameId;
     }
 
     const auto& fogWords = m_dusklightFogTable.words();

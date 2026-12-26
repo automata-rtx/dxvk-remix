@@ -67,7 +67,8 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
     uint8_t twoColor;
     uint8_t particleMaskMode;
     uint8_t groundBlend;
-    uint8_t padding[3];
+    uint8_t shadowSilhouette;
+    uint8_t padding[2];
   };
 
   LegacyMaterialIdentityHashData data{};
@@ -97,6 +98,7 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
   data.isVertexColorBakedLighting = isVertexColorBakedLighting ? 1u : 0u;
   data.twoColor = twoColor;
   data.groundBlend = groundBlend;
+  data.shadowSilhouette = shadowSilhouette;
   data.particleMaskMode = particleMaskMode;
 
   return hashStructByMemory<LegacyMaterialIdentityHashData,
@@ -127,6 +129,7 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
       &LegacyMaterialIdentityHashData::twoColor,
       &LegacyMaterialIdentityHashData::particleMaskMode,
       &LegacyMaterialIdentityHashData::groundBlend,
+      &LegacyMaterialIdentityHashData::shadowSilhouette,
       &LegacyMaterialIdentityHashData::padding>(data);
 }
 

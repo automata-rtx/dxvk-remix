@@ -215,6 +215,17 @@ namespace dxvk {
   // Contains and owns the replacements, material and geometry objects.
   class AssetReplacements {
   public:
+    // Snapshot keys for callers that cannot access the mod manager from the game thread.
+    template<typename Filter>
+    void collectMeshKeys(std::unordered_set<uint64_t>& keys, Filter filter) const {
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      for (const auto& [hash, bucket] : m_meshReplacers) {
+        if (filter(hash) && bucket && !bucket->stale && !bucket->replacements.empty()) {
+          keys.insert(hash);
+        }
+      }
+    }
+
     // Returns the bucket of replacements of type T for a given hash value, or a nullptr
     // if no replacements were found. The strong ref is copied under the lock, so the
     // caller's bucket stays alive even if another thread replaces the map entry.
@@ -580,6 +591,13 @@ namespace dxvk {
   };
 
   struct AssetReplacer {
+    template<typename Filter>
+    void collectMeshKeys(std::unordered_set<uint64_t>& keys, Filter filter) const {
+      for (const auto& mod : m_modManager.mods()) {
+        mod->replacements().collectMeshKeys(keys, filter);
+      }
+    }
+
     std::shared_ptr<const ReplacementBucket> getReplacementsForMesh(XXH64_hash_t hash);
     std::shared_ptr<const ReplacementBucket> getReplacementsForLight(XXH64_hash_t hash);
     std::shared_ptr<MaterialData> getReplacementMaterial(XXH64_hash_t hash);

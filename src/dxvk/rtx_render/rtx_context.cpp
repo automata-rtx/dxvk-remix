@@ -79,8 +79,22 @@
 // Destructor requires the struct definitions
 #include "rtx_sky.h"
 #include "rtx_dusklight_atmosphere.h"
+#include "rtx/pass/bloom/dusklight_eye.h"
+#include <rtx_shaders/dusklight_eye.h>
 
 namespace dxvk {
+
+  namespace {
+    class DusklightEyeShader : public ManagedShader {
+      SHADER_SOURCE(DusklightEyeShader, VK_SHADER_STAGE_COMPUTE_BIT, dusklight_eye)
+      PUSH_CONSTANTS(DusklightEyeArgs)
+      BEGIN_PARAMETER()
+        RW_STRUCTURED_BUFFER(DUSK_EYE_SAMPLES)
+        RW_TEXTURE2D(DUSK_EYE_COLOR)
+      END_PARAMETER()
+    };
+    PREWARM_SHADER_PIPELINE(DusklightEyeShader);
+  }
 
   struct PendingExternalSkyDraws {
     using Draw = std::variant<ExternalDrawState, DomeLight>;
@@ -837,6 +851,31 @@ namespace dxvk {
         // The next frame's importance pass reads the outputs.
         m_common->metaSparseRendering().dispatchTemporalVarianceMap(
           *this, rtOutput, rtOutput.m_finalOutput.view(Resources::AccessType::Read));
+
+        // Resolve in linear light outside reconstruction history. The authored
+        // fallback must never become evidence of a reflection on the next frame.
+        const auto& eyeAccel = getSceneManager().getAccelManager();
+        if (eyeAccel.getEyeCount() && m_common->metaDebugView().debugViewIdx() == DEBUG_VIEW_DISABLED) {
+          DusklightEyeArgs eye = {};
+          eye.base = eyeAccel.getEyeBase();
+          eye.inputSize = { downscaledExtent.width, downscaledExtent.height };
+          eye.outputSize = { targetImage->info().extent.width, targetImage->info().extent.height };
+          eye.strength = RtxOptions::eyeCatchlight();
+          if (m_currentUpscaler == InternalUpscaler::DLSS || m_currentUpscaler == InternalUpscaler::DLSS_RR ||
+              m_currentUpscaler == InternalUpscaler::TAAU || m_currentUpscaler == InternalUpscaler::XeSS) {
+            float jitter[2];
+            getSceneManager().getCamera().getJittering(jitter);
+            eye.jitter = { jitter[0], jitter[1] };
+          }
+          spillRenderPass(false);
+          unbindComputePipeline();
+          setPushConstantBank(DxvkPushConstantBank::RTX);
+          pushConstants(0, sizeof(eye), &eye);
+          bindResourceBuffer(DUSK_EYE_SAMPLES, DxvkBufferSlice(eyeAccel.getEyeBuffer()));
+          bindResourceView(DUSK_EYE_COLOR, rtOutput.m_finalOutput.view(Resources::AccessType::ReadWrite), nullptr);
+          bindShader(VK_SHADER_STAGE_COMPUTE_BIT, DusklightEyeShader::getShader());
+          dispatch(eyeAccel.getEyeCount(), 1, 1);
+        }
 
         const bool resetFogHistory = m_resetHistory || m_previousUpscaler != m_currentUpscaler;
         m_previousUpscaler = m_currentUpscaler;

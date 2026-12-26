@@ -485,6 +485,11 @@ struct Surface
     get { return packedFlagGet(data13.z, 1u << 29); }
   }
 
+  property bool shadowSilhouette
+  {
+    get { return packedFlagGet(data13.z, 1u << 30); }
+  }
+
   property uint particleMaskMode
   {
     get { return (data13.z >> 27) & 3u; }

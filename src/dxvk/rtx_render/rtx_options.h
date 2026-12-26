@@ -1267,6 +1267,9 @@ namespace dxvk {
     RTX_OPTION("rtx", bool, resetDenoiserHistoryOnSettingsChange, false, "");
 
     RTX_OPTION("rtx", bool, fogIgnoreSky, false, "If true, sky draw calls will be skipped when searching for the D3D9 fog values.")
+    RTX_OPTION("rtx.dusklight", float, eyeCatchlight, 0.52f, "Fallback highlight radiance for visible irises. Zero disables capture and resolve.")
+    RTX_OPTION("rtx.dusklight", fast_unordered_set, irisMaterials, {},
+      "Source material hashes for ordinary single-eye cards with centered animated iris UVs. Exclude lids, emissive effects and texture atlases.")
     RTX_OPTION("rtx.dusklight", bool, enableGxFog, true, "Composite per-surface GX distance fog before game bloom when Dusklight supplies fog data.")
 
     RTX_OPTION("rtx", float, skyBrightness, 1.f,

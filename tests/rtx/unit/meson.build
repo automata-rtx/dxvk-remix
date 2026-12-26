@@ -37,6 +37,11 @@ exe = executable('test_dusklight_physical_sky', files('test_dusklight_physical_s
 test('test_dusklight_physical_sky', exe, env : test_env)
 tests += exe
 
+exe = executable('test_dusklight_palette', files('test_dusklight_palette.cpp'),
+  win_subsystem : 'console', override_options : ['cpp_std='+dxvk_cpp_std])
+test('test_dusklight_palette', exe, env : test_env)
+tests += exe
+
 exe = executable('test_dusklight_fog_transport', files('test_dusklight_fog_transport.cpp'),
   win_subsystem : 'console', override_options : ['cpp_std='+dxvk_cpp_std])
 test('test_dusklight_fog_transport', exe, env : test_env)

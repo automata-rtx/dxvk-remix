@@ -333,7 +333,8 @@ float resolveVertex<T: IBasePayloadState>(
   const bool useStochasticAlphaBlend = false,
   const bool computeRenderTargetMotion = false,
   // Attenuation in front of the vertex that the caller keeps out of radianceAttenuation. Only the portal ring's opacity test reads it.
-  const vec3 precedingAttenuation = vec3(1.0f))
+  const vec3 precedingAttenuation = vec3(1.0f),
+  const uint fogPixelX = 0xffffffffu)
 {
   const Camera camera = cb.camera;
   bool teleport = false;
@@ -431,6 +432,25 @@ float resolveVertex<T: IBasePayloadState>(
   {
     const OpaqueSurfaceMaterial opaqueSurfaceMaterial = opaqueSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
 
+    // GX writes depth across the entire shadow form before blending its black silhouette.
+    // Even a transparent texel on the nearest face must prevent another layer behind it.
+    if (surface.shadowSilhouette && resolveVertexState.continueResolving)
+    {
+      float transmission = 1.0f;
+      if (!resolveVertexState.shadowSilhouetteCovered && rayInteraction.frontHit)
+      {
+        resolveVertexState.shadowSilhouetteCovered = true;
+        vec4 mask;
+        bool sampled = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.albedoOpacityTextureIndex,
+          opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, mask);
+        float coverage = saturate(4.f * (float(surfaceInteraction.vertexColor.a) - (sampled ? mask.a : 0.f)));
+        transmission -= coverage * (float(surface.tFactor >> 24) / 255.f);
+        radianceAttenuation *= transmission;
+      }
+      resolveVertexFinalContinue(ray, surfaceInteraction, teleport, teleportMatrix, resolveVertexState);
+      return transmission;
+    }
+
 #ifdef RESOLVE_FULLY_OPAQUE_GEOMETRY_ONLY
     // A fully opaque hit needs no texture samples. Its zeroed interaction lets the guide project the mesh without displacement.
     // A raytraced render target still evaluates opacity because a transparent camera surface continues the resolve.
@@ -450,6 +470,18 @@ float resolveVertex<T: IBasePayloadState>(
 
     OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteraction =
       opaqueSurfaceMaterialInteractionCreate(opaqueSurfaceMaterial, surface, surfaceInteraction, rayInteraction);
+#ifdef DUSKLIGHT_CAMERA_PARTICLE_FOG
+    float3 mist;
+    if (resolveDusklightAtmosphere(fogPixelX, rayInteraction.surfaceIndex, surface, surfaceInteraction.position,
+                                   opaqueSurfaceMaterialInteraction, mist) && resolveVertexState.continueResolving)
+    {
+      const float transmission = 1.f - opaqueSurfaceMaterialInteraction.opacity;
+      emissiveRadiance += radianceAttenuation * mist;
+      radianceAttenuation *= transmission;
+      resolveVertexFinalContinue(ray, surfaceInteraction, teleport, teleportMatrix, resolveVertexState);
+      return transmission;
+    }
+#endif
 
     // Sludge rides the waves of the water simulation.
     if (sludgeRidesWaves)
@@ -927,7 +959,7 @@ float resolveVertexUnorderedParticles<
   out uint numInteractions,
   out int surfaceIndex,
   inout bool decalCandidateSeen,
-  out float backgroundTransmittance)
+  out float backgroundTransmittance, uint fogPixelX)
 {
   surfaceIndex = -1;
 
@@ -1135,10 +1167,21 @@ float resolveVertexUnorderedParticles<
     {
       const OpaqueSurfaceMaterial opaqueSurfaceMaterial = opaqueSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
 
-      const OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteraction =
-        opaqueSurfaceMaterialInteractionCreate(opaqueSurfaceMaterial, surface, surfaceInteraction, rayInteraction);
 
-      evaluateOpaqueApproximations(
+
+      OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteraction =
+        opaqueSurfaceMaterialInteractionCreate(opaqueSurfaceMaterial, surface, surfaceInteraction, rayInteraction);
+#ifdef DUSKLIGHT_CAMERA_PARTICLE_FOG
+      float3 mist;
+      if (resolveDusklightAtmosphere(fogPixelX, rayInteraction.surfaceIndex, surface, surfaceInteraction.position,
+                                     opaqueSurfaceMaterialInteraction, mist))
+      {
+        currentEmissiveRadiance = mist;
+        currentRadianceAttenuation = 1.f - opaqueSurfaceMaterialInteraction.opacity;
+      }
+      else
+#endif
+        evaluateOpaqueApproximations(
         resolveMode | resolveModeForceOpacityLightingApprox,
         surface, surfaceInteraction, opaqueSurfaceMaterialInteraction, portalSpace,
         vec3(1.0f), currentRadianceAttenuation, currentEmissiveRadiance);

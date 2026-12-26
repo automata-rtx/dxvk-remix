@@ -421,7 +421,7 @@ struct RtSurface {
     assert(particleMaskMode <= 3);
     textureFlags |= uint32_t(particleMaskMode) << 27;
     textureFlags |= uint32_t(groundBlend) << 29;
-    // textureFlags bit 30 unused
+    textureFlags |= uint32_t(shadowSilhouette) << 30;
 
     writeGPUHelper(data, offset, textureFlags);
 
@@ -512,6 +512,7 @@ struct RtSurface {
   uint32_t tFactor = 0xffffffff;   // Value for D3DRS_TEXTUREFACTOR, default value of is opaque white
   TexGenMode texgenMode = TexGenMode::None;
   uint8_t projectedTextureCount = 0;
+  bool shadowSilhouette = false;
   std::optional<RtEyeParams> eyeParams = {};
 
   bool doBuffersMatch(const RtSurface& surface) {
@@ -2108,6 +2109,7 @@ struct LegacyMaterialData {
   bool isVertexColorBakedLighting = true;
   bool twoColor = false;
   bool groundBlend = false;
+  bool shadowSilhouette = false;
   uint8_t particleMaskMode = 0;
 
   void setHashOverride(XXH64_hash_t hash) {
@@ -2143,6 +2145,7 @@ struct MaterialData {
   // Only generated legacy materials may request a second vertex color.
   bool twoColor = false;
   bool groundBlend = false;
+  bool shadowSilhouette = false;
   uint8_t particleMaskMode = 0;
   // Generated water only. Leave authored glass and material overrides untouched.
   float m_waterScattering = 0.f;
@@ -2185,6 +2188,9 @@ struct MaterialData {
 
   XXH64_hash_t getHash() const {
     const auto hash = std::visit([](auto const& mat) { return mat.getHash(); }, m_data);
+    if (shadowSilhouette) {
+      return XXH64(&shadowSilhouette, sizeof(shadowSilhouette), hash ^ 0xff4d4401ull);
+    }
     if (groundBlend) {
       // Opaque texture hashes are summed. Reversing the layers changes
       // which image vertex alpha selects, even when both slots are valid.

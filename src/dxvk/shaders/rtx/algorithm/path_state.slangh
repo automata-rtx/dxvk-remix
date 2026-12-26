@@ -448,6 +448,13 @@ struct PathState : IBasePayloadState
       set { }
   }
 
+  // Camera-relative GX coverage contributes no secondary occlusion.
+  property bool shadowSilhouetteCovered
+  {
+      get { return true; }
+      set { }
+  }
+
   // Water silhouettes are only tested in the primary G-buffer pass.
   property float waterSurfaceDistance
   {

@@ -37,6 +37,10 @@ RWTexture2D<uint> ViewDistanceForeground;
 layout(binding = GBUFFER_BINDING_DUSKLIGHT_FOG_TABLE)
 ByteAddressBuffer DusklightFogTable;
 
+#include "rtx/pass/bloom/dusklight_eye.h"
+layout(binding = GBUFFER_BINDING_DUSKLIGHT_EYES)
+RWByteAddressBuffer DusklightEyes;
+
 // Dense, premultiplied display-code RGB and GX fog weight for the pre-bloom composite.
 layout(rgba8, binding = GBUFFER_BINDING_DUSKLIGHT_FOG_OUTPUT)
 RWTexture2D<float4> DusklightFogOutput;

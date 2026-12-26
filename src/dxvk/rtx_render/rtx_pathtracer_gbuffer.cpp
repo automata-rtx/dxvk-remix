@@ -194,6 +194,7 @@ namespace dxvk {
         RW_TEXTURE2D(GBUFFER_BINDING_SPARSE_LAYER_TRANSMITTANCE_OUTPUT)
         RW_TEXTURE2D(GBUFFER_BINDING_SPARSE_PSR_TRANSMITTANCE_OUTPUT)
 
+        RW_STRUCTURED_BUFFER(GBUFFER_BINDING_DUSKLIGHT_EYES)
         STRUCTURED_BUFFER(GBUFFER_BINDING_DUSKLIGHT_FOG_TABLE)
         RW_TEXTURE2D(GBUFFER_BINDING_DUSKLIGHT_FOG_OUTPUT)
 
@@ -777,7 +778,9 @@ namespace dxvk {
     ctx->bindResourceView(GBUFFER_BINDING_SHARED_RADIANCE_B_OUTPUT, rtOutput.m_sharedRadianceB.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_PRIMARY_SKY_ATTENUATION_OUTPUT, rtOutput.m_primarySkyAttenuation.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_VIEW_DISTANCE_FOREGROUND_OUTPUT, rtOutput.m_viewDistanceForeground.view, nullptr);
-    const auto& fogTable = ctx->getSceneManager().getAccelManager().getDusklightFogBuffer();
+    const auto& accel = ctx->getSceneManager().getAccelManager();
+    ctx->bindResourceBuffer(GBUFFER_BINDING_DUSKLIGHT_EYES, accel.getEyeCount() ? DxvkBufferSlice(accel.getEyeBuffer()) : DxvkBufferSlice());
+    const auto& fogTable = accel.getDusklightFogBuffer();
     ctx->bindResourceBuffer(GBUFFER_BINDING_DUSKLIGHT_FOG_TABLE, fogTable.ptr() ? DxvkBufferSlice(fogTable) : DxvkBufferSlice());
     ctx->bindResourceView(GBUFFER_BINDING_DUSKLIGHT_FOG_OUTPUT, rtOutput.m_dusklightFog.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_SHARED_INTEGRATION_SURFACE_PDF_OUTPUT, rtOutput.m_sharedIntegrationSurfacePdf.view(Resources::AccessType::Write), nullptr);
@@ -997,6 +1000,7 @@ namespace dxvk {
 
     GbufferPushConstants pushArgs = {};
     pushArgs.usePSRPrepare = usePSRPrepare;
+    pushArgs.collectEyes = ctx->getSceneManager().getAccelManager().getEyeCount();
     ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
     ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
 

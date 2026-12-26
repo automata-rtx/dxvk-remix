@@ -26,6 +26,7 @@
 #include "rtx_asset_replacer.h"
 #include "rtx_context.h"
 #include "rtx_dusklight_bulblin.h"
+#include "rtx_dusklight_group.h"
 #include "rtx_dusklight_physical_sky.h"
 #include "rtx_sky_compositor.h"
 #include "rtx_light_manager.h"
@@ -2612,6 +2613,7 @@ namespace {
 
 namespace dxvk::dusklight {
   thread_local BulblinScope bulblin;
+  thread_local GroupScope group;
 }
 
 extern "C"
@@ -2672,6 +2674,44 @@ extern "C"
     return S_OK;
   }
 
+  // One independent replacement slot per logical part. The actor identifier
+  // stays outside the shared asset key. A null palette closes the scope.
+  REMIXAPI HRESULT REMIXAPI_CALL DusklightGroupV1(
+      IDirect3DDevice9* device, uint64_t instanceId, uint64_t slot, uint32_t jointCount, const float* matrices) {
+    if (!device) {
+      return E_INVALIDARG;
+    }
+    std::lock_guard lock { s_mutex };
+    auto* remixDevice = tryAsDxvk();
+    if (device != remixDevice) {
+      return D3DERR_INVALIDCALL;
+    }
+    auto deviceLock = remixDevice->LockDevice();
+    if (!matrices || !slot || !jointCount || jointCount > 256 ||
+        !std::all_of(matrices, matrices + jointCount * 12, [](float f) { return std::isfinite(f); })) {
+      remixDevice->EmitCs([](dxvk::DxvkContext*) {
+        dxvk::dusklight::group.owner = nullptr;
+      });
+      return matrices ? E_INVALIDARG : S_OK;
+    }
+
+    dxvk::dusklight::GroupPose pose;
+    pose.instanceId = instanceId;
+    pose.slot = slot;
+    pose.matrices.reserve(jointCount);
+    for (uint32_t i = 0; i < jointCount; ++i) {
+      remixapi_Transform transform;
+      std::memcpy(&transform, matrices + 12 * i, sizeof(transform));
+      pose.matrices.push_back(convert::tomat4(transform));
+    }
+    remixDevice->EmitCs([pose = std::move(pose)](dxvk::DxvkContext* ctx) mutable {
+      auto& scope = dxvk::dusklight::group;
+      scope.owner = ctx;
+      scope.pose = std::move(pose);
+    });
+    return S_OK;
+  }
+
   // Aurora changes the active record during D3D9 replay. Copy it before D3D9Rtx
   // queues the next draw, independently of the API command-stream callbacks.
   REMIXAPI HRESULT REMIXAPI_CALL DusklightFogV1(
@@ -2684,7 +2724,13 @@ extern "C"
       return D3DERR_INVALIDCALL;
 
     auto deviceLock = remixDevice->LockDevice();
-    const bool valid = !fog || fog->valid();
+    // Camera-only GX JPA and mist tags are mutually exclusive. SDK instance
+    // ranges still require an ordinary GX mode.
+    constexpr uint32_t cameraTags = 0x60000000u;
+    auto gx = fog ? *fog : dxvk::DusklightFogV1Data {};
+    const uint32_t tag = gx.type & cameraTags;
+    gx.type &= ~cameraTags;
+    const bool valid = tag != cameraTags && (!tag || gx.type) && gx.valid();
     remixDevice->RTX().SetDusklightFog(valid && fog ? *fog : dxvk::DusklightFogV1Data {});
     return valid ? S_OK : E_INVALIDARG;
   }

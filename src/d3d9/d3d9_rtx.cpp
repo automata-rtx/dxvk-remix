@@ -15,6 +15,7 @@
 #include "d3d9_rtx_texture_factor_fade.h"
 #include "d3d9_texture.h"
 #include "../dxvk/rtx_render/rtx_dusklight_bulblin.h"
+#include "../dxvk/rtx_render/rtx_dusklight_group.h"
 #include "../dxvk/rtx_render/rtx_dusklight_emission.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 #ifdef RTX_DRAW_DIAGNOSTICS
@@ -255,6 +256,7 @@ namespace dxvk {
   }
 
   static constexpr DWORD kGroundBlendV1 = 0x44554701;
+  static constexpr DWORD kShadowSilhouetteV1 = 0xff4d4401;
 
   RasterBuffer* D3D9Rtx::getTargetBuffer(const D3DVERTEXELEMENT9& element, RasterGeometry& geoData) const {
     // TODO: Simplify this by refactoring RasterGeometry to contain an array of RasterBuffer's
@@ -290,6 +292,7 @@ namespace dxvk {
       // The marked terrain's alpha is a layer weight even with baked lighting ignored.
       if (element.UsageIndex == 0 &&
           (d3d9State().textureStages[1][DXVK_TSS_CONSTANT] == kGroundBlendV1 ||
+           d3d9State().textureStages[1][DXVK_TSS_CONSTANT] == kShadowSilhouetteV1 ||
            (!RtxOptions::ignoreAllVertexColorBakedLighting() &&
             !lookupHash(RtxOptions::ignoreBakedLightingTextures(), m_activeDrawCallState.materialData.colorTextures[0].getImageHash())))) {
         targetBuffer = &geoData.color0Buffer;
@@ -931,6 +934,28 @@ namespace dxvk {
 
     // Copy all the vertices into a staging buffer.  Assign fields of the geoData structure.
     processVertices(vertexContext, vertexIndexOffset, geoData);
+    // Stage 1 carries the marker in the RGB of the unit alpha multiplier.
+    if (d3d9State().textureStages[1][DXVK_TSS_CONSTANT] == kShadowSilhouetteV1 &&
+        !m_parent->UseProgrammableVS() && !m_parent->UseProgrammablePS() &&
+        geoData.color0Buffer.defined() && geoData.texcoordBuffer.defined()) {
+      const auto& stages = d3d9State().textureStages;
+      const auto& states = d3d9State().renderStates;
+      auto& material = m_activeDrawCallState.materialData;
+      if (states[D3DRS_ALPHABLENDENABLE] && states[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA &&
+          states[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA && states[D3DRS_ZWRITEENABLE] &&
+          stages[0][DXVK_TSS_COLOROP] == D3DTOP_SELECTARG1 && stages[0][DXVK_TSS_COLORARG1] == D3DTA_TFACTOR &&
+          stages[0][DXVK_TSS_ALPHAOP] == D3DTOP_SUBTRACT && stages[0][DXVK_TSS_ALPHAARG1] == D3DTA_DIFFUSE &&
+          stages[0][DXVK_TSS_ALPHAARG2] == D3DTA_TEXTURE && stages[1][DXVK_TSS_ALPHAOP] == D3DTOP_MODULATE4X &&
+          stages[2][DXVK_TSS_ALPHAOP] == D3DTOP_MODULATE && stages[2][DXVK_TSS_ALPHAARG2] == D3DTA_TFACTOR &&
+          material.getColorTexture().isValid() && !material.getColorTexture2().isValid()) {
+        material.shadowSilhouette = true;
+        material.isTextureFactorBlend = false;
+        // Leave ordinary texture inputs for explicit replacements.
+        material.textureColorArg1Source = RtTextureArgSource::Texture;
+        material.textureAlphaOperation = DxvkRtTextureOperation::SelectArg1;
+        material.textureAlphaArg1Source = RtTextureArgSource::Texture;
+      }
+    }
     if (d3d9State().textureStages[1][DXVK_TSS_CONSTANT] == kGroundBlendV1 &&
         !m_parent->UseProgrammableVS() && !m_parent->UseProgrammablePS() &&
         isGroundBlend(d3d9State(), geoData, m_activeDrawCallState.materialData)) {
@@ -1066,7 +1091,10 @@ namespace dxvk {
       if (m_drawCallStateQueue.pop(drawCallState)) {
         auto& scope = dusklight::bulblin;
         scope.draw = scope.owner == ctx ? &drawCallState : nullptr;
+        auto& group = dusklight::group;
+        group.draw = group.owner == ctx ? &drawCallState : nullptr;
         static_cast<RtxContext*>(ctx)->commitGeometryToRT(params, drawCallState);
+        group.draw = nullptr;
         scope.draw = nullptr;
       }
     });

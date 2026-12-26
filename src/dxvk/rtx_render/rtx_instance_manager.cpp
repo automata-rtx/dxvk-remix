@@ -1249,8 +1249,10 @@ namespace dxvk {
         // ramp must have its original, unnormalised endpoints in both hit paths.
         currentInstance.surface.twoColor = materialData->twoColor;
         currentInstance.surface.groundBlend = materialData->groundBlend;
+        currentInstance.surface.shadowSilhouette = materialData->shadowSilhouette;
         currentInstance.surface.particleMaskMode = materialData->particleMaskMode;
-        currentInstance.surface.isVertexColorBakedLighting = !materialData->twoColor && !materialData->groundBlend && drawCall.getMaterialData().isVertexColorBakedLighting;
+        currentInstance.surface.isVertexColorBakedLighting = !materialData->twoColor && !materialData->groundBlend &&
+          !materialData->shadowSilhouette && drawCall.getMaterialData().isVertexColorBakedLighting;
         currentInstance.surface.isRaytracedRenderTargetScreenSpace = drawCall.isRaytracedRenderTargetScreenSpace;
         currentInstance.surface.isMotionBlurMaskOut = currentInstance.testCategoryFlags(InstanceCategories::IgnoreMotionBlur);
 

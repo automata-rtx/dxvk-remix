@@ -27,6 +27,9 @@
 #include "rtx_scene_manager.h"
 #include "rtx_dusklight_emission.h"
 #include "rtx_dusklight_bulblin.h"
+#include "rtx_dusklight_group.h"
+#include "rtx_dusklight_palette.h"
+#include "../../util/util_env.h"
 #include <unordered_set>
 #include "rtx_sky_compositor.h"
 #include "rtx_opacity_micromap_manager.h"
@@ -96,6 +99,73 @@ namespace dxvk {
     };
     thread_local BulblinFrame bulblinFrame;
     std::atomic_bool bulblinEnabled { false };
+
+    bool groupTrace() {
+      static const bool enabled = env::getEnvVar("DUSKLIGHT_GROUP_TRACE", false);
+      return enabled;
+    }
+
+    // Publish only mod keys. The game can skip all packet tagging in an unmodified scene.
+    std::atomic_bool groupClient { false };
+    std::atomic_bool anyGroups { false };
+    std::mutex groupKeysMutex;
+    std::unordered_set<uint64_t> groupKeys;
+
+    struct GroupSlot {
+      std::shared_ptr<const ReplacementBucket> part;
+      std::weak_ptr<const ReplacementBucket> validated;
+      uint32_t required = 0;
+      bool checked = false;
+
+      bool ready(const dusklight::GroupPose& pose, AssetReplacer& replacer, GeometryInitializer& init, uint32_t frame) {
+        if (checked) {
+          return part && required && required <= pose.matrices.size();
+        }
+        checked = true;
+        auto candidate = replacer.getReplacementsForMesh(pose.slot);
+        if (!candidate || candidate->stale || candidate->replacements.empty()) {
+          return false;
+        }
+        bool loaded = true;
+        for (const auto& rep : candidate->replacements) {
+          if (rep.includeOriginal || rep.type != AssetReplacement::eMesh || !rep.geometry ||
+              (rep.instancesToObject && !rep.instancesToObject->empty())) {
+            return false;
+          }
+          init.setLastUsedFrame(rep.geometry, frame);
+          if (!init.isReady(rep.geometry)) {
+            init.scheduleInitialize(rep.geometry);
+            loaded = false;
+          }
+        }
+        if (!loaded) {
+          validated.reset();
+          return false;
+        }
+        if (validated.lock() != candidate) {
+          validated = candidate;
+          required = 0;
+          for (const auto& rep : candidate->replacements) {
+            const auto& g = rep.geometry->data;
+            const auto count = dusklight::requiredGroupJoints(g);
+            if (!count || !g.positionBuffer.defined() || !g.normalBuffer.defined() ||
+                !g.texcoordBuffer.defined() || !g.vertexCount || !g.indexCount) {
+              required = 0;
+              break;
+            }
+            required = std::max(required, count);
+          }
+          if (!required || required > pose.matrices.size()) {
+            Logger::warn(str::format("[DusklightGroup] incompatible geometry or palette slot=0x",
+              std::hex, pose.slot, std::dec, " required=", required, " joints=", pose.matrices.size()));
+          }
+        }
+        part = std::move(candidate);
+        return required && required <= pose.matrices.size();
+      }
+    };
+    thread_local std::unordered_map<uint64_t, GroupSlot> groupSlots;
+    thread_local std::unordered_set<uint64_t> submittedGroups;
   }
 
   // Dusklight x64 only. The host saves/restores the material around one ordinary
@@ -709,6 +779,13 @@ namespace dxvk {
       output.smoothNormalsApplied = false;
     }
 
+    // GX generates mask coordinates and diffuse alpha in view space even on
+    // rigid attachments. Re-interleave them when only the transform changes.
+    if (result == ObjectCacheState::kUpdateInstance && drawCallState.getMaterialData().shadowSilhouette &&
+        !drawCallState.isGeometryOverriden()) {
+      result = ObjectCacheState::kUpdateBVH;
+    }
+
     // Palette animation can leave positions and indices untouched. Refresh
     // the interleaved bytes without rebuilding the BLAS or changing asset hashes.
     if (result == ObjectCacheState::kUpdateInstance && drawCallState.getMaterialData().twoColor &&
@@ -847,7 +924,31 @@ namespace dxvk {
     return bulblinEnabled.load(std::memory_order_relaxed);
   }
 
+  extern "C" __declspec(dllexport) BOOL WINAPI DusklightGroupEnabledV1(uint64_t slot) {
+    if (!groupClient.load(std::memory_order_relaxed)) {
+      groupClient.store(true, std::memory_order_relaxed);
+    }
+    if (!anyGroups.load(std::memory_order_acquire)) {
+      return FALSE;
+    }
+    if (!slot) {
+      return TRUE;
+    }
+    std::lock_guard lock(groupKeysMutex);
+    return groupKeys.find(slot) != groupKeys.end();
+  }
+
   void SceneManager::onFrameEnd(Rc<DxvkContext> ctx, bool raytracedThisFrame) {
+    submittedGroups.clear();
+    for (auto it = groupSlots.begin(); it != groupSlots.end();) {
+      if (it->second.checked) {
+        it->second.checked = false;
+        it->second.part.reset();
+        ++it;
+      } else {
+        it = groupSlots.erase(it);
+      }
+    }
     if (bulblinFrame.owner == this) {
       bulblinFrame.parts = {};
       bulblinFrame.owner = nullptr;
@@ -909,6 +1010,19 @@ namespace dxvk {
       }
     }
     bulblinEnabled.store(hasBody, std::memory_order_relaxed);
+
+    // Initial loads may finish asynchronously without a reload notification.
+    const bool active = groupClient.load(std::memory_order_relaxed) &&
+      RtxOptions::getEnableReplacementMeshes() && m_pReplacer->hasAnyMods();
+    if (!active) {
+      anyGroups.store(false, std::memory_order_release);
+    } else if (changedSync || appliedRebuild || m_device->getCurrentFrameId() % 30 == 0) {
+      std::unordered_set<uint64_t> candidates;
+      m_pReplacer->collectMeshKeys(candidates, dusklight::isGroupSlot);
+      std::lock_guard lock(groupKeysMutex);
+      groupKeys.swap(candidates);
+      anyGroups.store(!groupKeys.empty(), std::memory_order_release);
+    }
 
     m_cameraManager.onFrameEnd();
     // The exporter is skipped on a cleared frame, because clear() emptied the instance table
@@ -1012,6 +1126,61 @@ namespace dxvk {
     }
 
 
+    auto submitPart = [&](const auto& pose, const std::shared_ptr<const ReplacementBucket>& part,
+                          uint64_t slot, uint64_t instanceKey, bool bindSpace) {
+      trackMeshHash(slot);
+      DrawCallState source = input;
+      auto& tr = source.modifyTransformData();
+      tr.objectToWorld = Matrix4();
+      tr.objectToView = tr.worldToView;
+      auto& skin = source.getSkinningStateMutable();
+      skin.pBoneMatrices.assign(pose.matrices.begin(), pose.matrices.end());
+      skin.numBones = uint32_t(pose.matrices.size());
+      skin.minBoneIndex = 0;
+      skin.numBonesPerVertex = 4;
+      skin.computeHash();
+
+      // Two actors in the same pose still need independent motion history.
+      ReplacementInstance::LookupKey key { instanceKey, instanceKey,
+        source.getMaterialData().getHash(), kEmptyHash, Vector3(), Matrix4() };
+      key.originalMeshHash = slot;
+      auto* ri = m_drawCallTracker.findOrCreateReplacementInstance(key);
+      if (ri->activeReplacements.get() != part.get()) {
+        ri->setup({}, part->replacements.size(), part);
+      }
+      ri->dirtyFlags.clr(ReplacementInstance::kDynamicFeatureMask);
+      DusklightSurface surface;
+      MaterialData material = determineMaterialData(overrideMaterialData, source, surface);
+      ri->materialHash = key.materialHash;
+      material.twoColor = false;
+      material.groundBlend = false;
+      material.shadowSilhouette = false;
+      material.particleMaskMode = 0;
+      drawReplacements(ctx, &source, part, material, ri, bindSpace);
+      ri->frameLastSeen = m_device->getCurrentFrameId();
+      ri->categoryFlags = source.getCategoryFlags().raw();
+      ri->isSkinned = true;
+    };
+
+    if (const auto* pose = dusklight::activeGroupPose(input)) {
+      auto& slot = groupSlots[pose->slot];
+      const uint32_t frame = m_device->getCurrentFrameId();
+      auto& init = m_device->getCommon()->getGeometryInitializer();
+      if (slot.ready(*pose, *m_pReplacer, init, frame)) {
+        const auto id = XXH3_64bits_withSeed(&pose->instanceId, sizeof(pose->instanceId), pose->slot);
+        if (submittedGroups.insert(id).second) {
+          submitPart(*pose, slot.part, pose->slot, id, true);
+          if (groupTrace()) {
+            Logger::info(str::format("[DusklightGroup] submit frame=", frame, " slot=0x", std::hex,
+              pose->slot, " instance=0x", pose->instanceId, std::dec, " meshes=", slot.part->replacements.size(),
+              " joints=", pose->matrices.size(), " material=", std::hex, input.getMaterialData().getHash(),
+              " uv=", XXH3_64bits(&input.getTransformData().textureTransform, sizeof(Matrix4))));
+          }
+        }
+        return;
+      }
+    }
+
     if (const auto* pose = dusklight::activeBulblinPose(input)) {
       auto& body = bulblinFrame;
       const uint32_t frame = m_device->getCurrentFrameId();
@@ -1053,41 +1222,7 @@ namespace dxvk {
         const uint64_t instanceKey = XXH3_64bits_withSeed(&pose->actorId, sizeof(pose->actorId), slot);
         if (!body.submitted.insert(instanceKey).second)
           return;
-        const auto& part = body.parts[pose->materialSlot];
-        trackMeshHash(slot);
-
-        // Ignore the fragment-local palette and any transform baked by the
-        // one-bone path. J3D has already placed every joint in world space.
-        DrawCallState source = input;
-        auto& tr = source.modifyTransformData();
-        tr.objectToWorld = Matrix4();
-        tr.objectToView = tr.worldToView;
-        auto& skin = source.getSkinningStateMutable();
-        skin.pBoneMatrices.assign(pose->matrices.begin(), pose->matrices.end());
-        skin.numBones = uint32_t(pose->matrices.size());
-        skin.minBoneIndex = 0;
-        skin.numBonesPerVertex = 4;
-        skin.computeHash();
-
-        // Actor identity stays separate from the shared asset key even when two
-        // actors have identical poses or swap submission order.
-        ReplacementInstance::LookupKey key { instanceKey, instanceKey,
-          source.getMaterialData().getHash(), kEmptyHash, Vector3(), Matrix4() };
-        key.originalMeshHash = slot;
-        auto* ri = m_drawCallTracker.findOrCreateReplacementInstance(key);
-        if (ri->activeReplacements.get() != part.get())
-          ri->setup({}, part->replacements.size(), part);
-        ri->dirtyFlags.clr(ReplacementInstance::kDynamicFeatureMask);
-        DusklightSurface surface;
-        MaterialData material = determineMaterialData(overrideMaterialData, source, surface);
-        ri->materialHash = key.materialHash;
-        material.twoColor = false;
-        material.groundBlend = false;
-        material.particleMaskMode = 0;
-        drawReplacements(ctx, &source, part, material, ri);
-        ri->frameLastSeen = frame;
-        ri->categoryFlags = source.getCategoryFlags().raw();
-        ri->isSkinned = true;
+        submitPart(*pose, body.parts[pose->materialSlot], slot, instanceKey, false);
         return;
       }
     }
@@ -1224,7 +1359,7 @@ namespace dxvk {
         replacementInstance->legacyMaterialIdentityHash == legacyMaterialIdentityHash;
 
     // A stationary billboard may change either endpoint on every frame.
-    const bool usePreservePath = !input.getMaterialData().twoColor &&
+    const bool usePreservePath = !input.getMaterialData().twoColor && !input.getMaterialData().shadowSilhouette &&
         RtxOptions::enablePreservePath() &&
         replacementInstance->root.getInstance() != nullptr &&
         replacementInstance->dirtyFlags.isClear() &&
@@ -1259,6 +1394,7 @@ namespace dxvk {
         // Replacement geometry need not have the original COLOR1 layout.
         renderMaterialData.twoColor = false;
         renderMaterialData.groundBlend = false;
+        renderMaterialData.shadowSilhouette = false;
         renderMaterialData.particleMaskMode = 0;
         drawReplacements(ctx, &input, pReplacements, renderMaterialData, replacementInstance);
       } else {
@@ -1387,6 +1523,12 @@ namespace dxvk {
 
     // Apply generated properties only on the legacy fallback after replacement lookup.
     auto opaque = legacy.as<OpaqueMaterialData>();
+    if (legacy.shadowSilhouette && !input.isGeometryOverriden()) {
+      MaterialData silhouette(opaque);
+      silhouette.shadowSilhouette = true;
+      ONCE(Logger::info("Dusklight shadow silhouette with animated GX coverage"));
+      return silhouette;
+    }
     if (legacy.groundBlend && !input.isGeometryOverriden()) {
       // The opaque conversion already binds both original textures. Respect
       // white-material mode and explicit replacement materials above.
@@ -1476,7 +1618,8 @@ namespace dxvk {
 
   std::optional<DrawCallState> SceneManager::buildReplacementMeshDrawCallState(
       const DrawCallState& input,
-      const AssetReplacement& replacement) {
+      const AssetReplacement& replacement,
+      bool bindSpace) {
     if (replacement.includeOriginal) {
       auto newDrawCallState = std::make_optional<DrawCallState>(input);
       newDrawCallState->modifyCategoryFlags() = replacement.categories.applyCategoryFlags(newDrawCallState->getCategoryFlags());
@@ -1487,8 +1630,18 @@ namespace dxvk {
       auto newDrawCallState = std::make_optional<DrawCallState>(input);
 
       DrawCallTransforms& transforms = newDrawCallState->modifyTransformData();
-      transforms.objectToWorld = transforms.objectToWorld * replacement.replacementToObject;
-      transforms.objectToView = transforms.objectToView * replacement.replacementToObject;
+      if (bindSpace) {
+        // Convert local bind vertices to game bind space before skinning. Applying
+        // an import scale after the world-space pose also scales the actor position.
+        auto& skin = newDrawCallState->getSkinningStateMutable();
+        for (auto& bone : skin.pBoneMatrices) {
+          bone = bone * replacement.replacementToObject;
+        }
+        skin.computeHash();
+      } else {
+        transforms.objectToWorld = transforms.objectToWorld * replacement.replacementToObject;
+        transforms.objectToView = transforms.objectToView * replacement.replacementToObject;
+      }
       if (replacement.instancesToObject && !replacement.instancesToObject->empty()) {
         transforms.instancesToObject = replacement.instancesToObject;
       } else {
@@ -1627,7 +1780,7 @@ namespace dxvk {
     return m_device->getCommon()->getGeometryInitializer().promoteToDeviceLocal(ctx, it->second);
   }
 
-  void SceneManager::drawReplacements(Rc<DxvkContext> ctx, const DrawCallState* input, const std::shared_ptr<const ReplacementBucket>& pReplacements, MaterialData& renderMaterialData, ReplacementInstance* replacementInstance) {
+  void SceneManager::drawReplacements(Rc<DxvkContext> ctx, const DrawCallState* input, const std::shared_ptr<const ReplacementBucket>& pReplacements, MaterialData& renderMaterialData, ReplacementInstance* replacementInstance, bool bindSpace) {
     ScopedCpuProfileZone();
     if (pReplacements == nullptr) {
       assert(false && "pReplacements should never be nullptr here");
@@ -1649,13 +1802,14 @@ namespace dxvk {
       auto& replacement = replacements[i];
       RtInstance* instance = nullptr;
 
-      std::optional<DrawCallState> newDrawCallState = SceneManager::buildReplacementMeshDrawCallState(*input, replacement);
+      std::optional<DrawCallState> newDrawCallState = SceneManager::buildReplacementMeshDrawCallState(*input, replacement, bindSpace);
       if (newDrawCallState.has_value()) {
         if (!replacement.includeOriginal) {
-          // Bulblin replacements reuse the original UV layout, including
-          // animated texture transforms. Other replacements keep their own.
-          if (bulblinFrame.owner == this && bulblinFrame.ready && !replacement.materialData &&
-              std::find(bulblinFrame.parts.begin(), bulblinFrame.parts.end(), pReplacements) != bulblinFrame.parts.end())
+          // An unbound grouped mesh inherits the live GX material, including BTK
+          // motion. Explicitly authored materials use the replacement's own UVs.
+          if (!replacement.materialData && (bindSpace ||
+              (bulblinFrame.owner == this && bulblinFrame.ready &&
+               std::find(bulblinFrame.parts.begin(), bulblinFrame.parts.end(), pReplacements) != bulblinFrame.parts.end())))
             newDrawCallState->modifyTransformData().textureTransform = input->getTransformData().textureTransform;
           registerReplacement(*newDrawCallState, replacement.geometry);
         }

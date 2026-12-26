@@ -237,6 +237,8 @@ dxvk_src = files([
   'rtx_render/rtx_dusklight_bloom.h',
   'rtx_render/rtx_dusklight_emission.h',
   'rtx_render/rtx_dusklight_fog.h',
+  'rtx_render/rtx_dusklight_group.h',
+  'rtx_render/rtx_dusklight_palette.h',
   'rtx_render/rtx_dust_particles.cpp',
   'rtx_render/rtx_dust_particles.h',
   'rtx_render/rtx_env.cpp',

@@ -76,6 +76,12 @@ vec3 handleVisibilityVertex<let VisibilityMode : uint>(
 
   Surface surface = surfaces[uint(rayInteraction.surfaceIndex)]; 
 
+  // The shadow form is an authored camera effect and casts no additional shadow.
+  if (surface.shadowSilhouette)
+  {
+    return vec3(1.f);
+  }
+
   // Since during visibility testing, we dont need all the data, we can just explicitly
   //   initialize these values and  help the compiler generate more optimal code paths.
   const bool requiresNormalsAndTangents = VisibilityMode & (visibilityModeEnableSubsurfaceMaterials|visibilityModeEnableTranslucentMaterials);

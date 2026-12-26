@@ -374,7 +374,7 @@ private:
   // Called whenever an instance has been removed from the database
   void onInstanceDestroyed(RtInstance& instance);
 
-  void drawReplacements(Rc<DxvkContext> ctx, const DrawCallState* input, const std::shared_ptr<const ReplacementBucket>& pReplacements, MaterialData& renderMaterialData, ReplacementInstance* replacementInstance);
+  void drawReplacements(Rc<DxvkContext> ctx, const DrawCallState* input, const std::shared_ptr<const ReplacementBucket>& pReplacements, MaterialData& renderMaterialData, ReplacementInstance* replacementInstance, bool bindSpace = false);
 
   // Build the per-replacement DrawCallState used by both the dynamic (drawReplacements) and
   // preserve (syncPreservedReplacementMeshesState) paths so they always feed the same input
@@ -383,7 +383,8 @@ private:
   // Static member so the friendship of SceneManager with DrawCallState carries through.
   static std::optional<DrawCallState> buildReplacementMeshDrawCallState(
       const DrawCallState& input,
-      const AssetReplacement& replacement);
+      const AssetReplacement& replacement,
+      bool bindSpace = false);
 
   // A drawn replacement registers its host VB and a BLAS build/refit acquires the VRAM copy of it.
   // Cached draw state keeps the host geometry, so AssetReplacements::garbageCollect() can demote the replacement.

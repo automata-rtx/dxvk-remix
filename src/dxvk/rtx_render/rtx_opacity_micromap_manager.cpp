@@ -1146,9 +1146,9 @@ namespace dxvk {
     auto& surface = instance.surface;
     auto& alphaState = instance.surface.alphaState;
 
-    // The generic opacity bake cannot see the second colour or displaced mask.
+    // The generic opacity bake cannot see the second colour, displaced mask or view-dependent silhouette.
     // Reject these locally so a transparent texel cannot discard a visible hit.
-    if (surface.twoColor) {
+    if (surface.twoColor || surface.shadowSilhouette) {
       return false;
     }
 

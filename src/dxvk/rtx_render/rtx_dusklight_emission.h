@@ -43,10 +43,15 @@ namespace dxvk::dusklight {
         !legacy.getColorTexture().isValid() || legacy.getColorTexture2().isValid() != masked) {
       return 0.f;
     }
+    // Shadow markings and Death Mountain's fissures use the original base
+    // texture for cutout coverage. Never take alpha from an emission helper.
+    if (legacy.alphaTestEnabled &&
+        (legacy.alphaTestCompareOp != VK_COMPARE_OP_GREATER_OR_EQUAL || legacy.alphaTestReferenceValue != 128)) {
+      return 0.f;
+    }
     if (masked) {
-      // The RGB helper shares the base UV and sampler. Do not tint the wood,
-      // inherit vertex lighting or interpret the helper as a coverage mask.
-      return !legacy.alphaTestEnabled && !legacy.twoColor &&
+      // The RGB helper shares the base UV and sampler.
+      return !legacy.twoColor &&
              legacy.textureColorArg1Source == RtTextureArgSource::TFactor &&
              (legacy.tFactor & 0xffffffu) == 0xffffffu ? tag.r : 0.f;
     }
@@ -55,12 +60,6 @@ namespace dxvk::dusklight {
       return hasColor0 && !legacy.alphaTestEnabled ? tag.r : 0.f;
     }
     if (legacy.textureColorArg1Source != RtTextureArgSource::TFactor || (legacy.tFactor & 0xffffffu) == 0) {
-      return 0.f;
-    }
-    // Shadow Beast markings use GX_GEQUAL 128 AND GX_LEQUAL 255. Keep
-    // coverage on the original alpha path, independent of emission strength.
-    if (legacy.alphaTestEnabled &&
-        (legacy.alphaTestCompareOp != VK_COMPARE_OP_GREATER_OR_EQUAL || legacy.alphaTestReferenceValue != 128)) {
       return 0.f;
     }
     return tag.r;

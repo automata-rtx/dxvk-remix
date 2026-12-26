@@ -113,6 +113,12 @@ struct GeometryResolverState : IBasePayloadState
     set { _resolveFlags = packedFlagAssign(_resolveFlags, 1 << 0, newValue); }
   }
 
+  property bool shadowSilhouetteCovered
+  {
+    get { return packedFlagGet(_resolveFlags, 1 << 1); }
+    set { _resolveFlags = packedFlagAssign(_resolveFlags, 1 << 1, newValue); }
+  }
+
   // Holds the compacted GBuffer slot that this pixel stores to. See loadGBufferStoreCoordinate.
   property u16vec2 compactedCoordinate
   {
@@ -478,6 +484,12 @@ struct GeometryPSRResolverState : IBasePayloadState
   }
 
   // Water silhouettes are only tested in the primary pass.
+  property bool shadowSilhouetteCovered
+  {
+    get { return true; }
+    set { }
+  }
+
   property float waterSurfaceDistance
   {
       get { return 0.0f; }

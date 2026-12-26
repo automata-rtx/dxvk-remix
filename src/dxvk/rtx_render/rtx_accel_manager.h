@@ -168,6 +168,9 @@ public:
   // Returns a GPU buffer containing the surface data for active instances
   const Rc<DxvkBuffer> getSurfaceBuffer() const { return m_surfaceBuffer; }
   const Rc<DxvkBuffer>& getDusklightFogBuffer() const;
+  uint32_t getEyeCount() const;
+  uint32_t getEyeBase() const { return m_eyeBase; }
+  const Rc<DxvkBuffer>& getEyeBuffer() const { return m_eyeBuffer; }
 
   const Rc<DxvkBuffer> getSurfaceMappingBuffer() const { return m_surfaceMappingBuffer; }
 
@@ -377,6 +380,9 @@ private:
 
   Rc<DxvkBuffer> m_vkInstanceBuffer; // Note: Holds Vulkan AS Instances, not RtInstances
   Rc<DxvkBuffer> m_surfaceBuffer;
+  Rc<DxvkBuffer> m_eyeBuffer;
+  uint32_t m_eyeBase = 0, m_eyeCount = 0, m_eyeFrame = kInvalidFrameIndex;
+  std::array<uint64_t, 32> m_eyeIds = {};
   Rc<DxvkBuffer> m_dusklightFogBuffer;
   DusklightFogTable m_dusklightFogTable;
   uint32_t m_dusklightFogFrame = kInvalidFrameIndex;

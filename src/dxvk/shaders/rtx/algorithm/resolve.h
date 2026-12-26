@@ -80,6 +80,8 @@ interface IBasePayloadState
   property float waterSurfaceDistance { get; set; }
   // Whether the next water hit skips the silhouette test.
   property bool skipWaterSilhouette { get; set; }
+  // The primary camera sees only the nearest face of the depth-prepassed shadow form.
+  property bool shadowSilhouetteCovered { get; set; }
   // Whether to continue along the same ray past the previous hit
   property bool continueAlongRay { get; set; }
 
